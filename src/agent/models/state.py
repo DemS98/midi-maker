@@ -30,6 +30,9 @@ class Line(NamedTuple):
 class AgentState(TypedDict):
     # The pages of the piece, in order. The layout is read from the first one only.
     pages: list[Page]
+    # The midi output file path
+    output: str
+
     layout: NotRequired[PageLayout]
     # Every line of every page, in reading order.
     lines: NotRequired[list[Line]]

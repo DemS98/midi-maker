@@ -71,7 +71,7 @@ async def main(files: list[str]):
 
     ticker = asyncio.create_task(heartbeat())
     try:
-        async for update in graph.astream({"pages": pages}):
+        async for update in graph.astream({"pages": pages, "output": "output.mid"}):
             for node, values in update.items():
                 if node == "split_pages":
                     lines_total = len(values["lines"])

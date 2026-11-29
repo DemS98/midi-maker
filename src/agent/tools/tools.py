@@ -3,10 +3,7 @@ import midi
 from ..models import music
 
 
-OUTPUT_PATH = "output.mid"
-
-
-def write_midi(score: music.Score, path: str = OUTPUT_PATH) -> str:
+def write_midi(score: music.Score, path: str) -> str:
     """
     Write a Score to a MIDI file.
 
@@ -78,6 +75,6 @@ def write_midi(score: music.Score, path: str = OUTPUT_PATH) -> str:
     midi.write_midifile(path, pattern)
 
     return (
-        f"Wrote {path}: {len(score.tracks)} track(s), {total_notes} note(s), "
+        f"Wrote MIDI: {len(score.tracks)} track(s), {total_notes} note(s), "
         f"{score.tempo_bpm:g} BPM, {score.time_signature.numerator}/{score.time_signature.denominator}."
     )

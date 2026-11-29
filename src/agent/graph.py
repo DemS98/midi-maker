@@ -258,7 +258,7 @@ def render_midi(state: AgentState):
     score, warnings = to_score(state["layout"], lines)
     for warning in warnings:
         logger.warning(warning)
-    result = write_midi(score)
+    result = write_midi(score, state["output"])
     logger.info(result)
     return {"result": result}
 
