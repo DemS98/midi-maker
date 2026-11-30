@@ -38,7 +38,7 @@ def delete_files(files: list[str]):
 async def generate(body: Annotated[Generate, Form()]) -> GenerateResponse:
     page_files = [spooled_to_path(sheet.file, str(sheet.content_type)) for sheet in body.sheets]
     try:
-        pages = read_pages(page_files)
+        pages = await run_in_threadpool(read_pages, page_files)
     except (OSError, ValueError) as error:
         logger.error("Sheets read error: %s", error)
         raise SheetReadError("Sheets read error") from error
