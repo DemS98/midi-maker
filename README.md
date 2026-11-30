@@ -81,11 +81,13 @@ The server in `src/api/` is a [FastAPI](https://fastapi.tiangolo.com/) app. It r
 cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py
 ```
 
-It listens on `http://127.0.0.1:8000` and reloads when the code changes.
+It listens on port 8000 on all of the machine's IPv4 addresses, and reloads when the code changes. On the same machine, use `http://127.0.0.1:8000`. Other devices on your network can reach it at `http://<the machine's IP address>:8000`.
+
+- **No access control:** the server has no login. Anyone who can reach port 8000 can start runs, and every run uses your OpenAI key. On a network you don't trust, block the port with a firewall. Or change `host="0.0.0.0"` to `host="127.0.0.1"` at the bottom of `src/api/main.py`, so that only this machine can connect.
 
 #### Web page
 
-Open `http://127.0.0.1:8000/` in a browser.
+Open `http://127.0.0.1:8000/` in a browser, or `http://<the machine's IP address>:8000/` from another device.
 
 1. **Add your sheets:** drop PNG, JPEG, WebP or PDF files on the page, or browse for them. Use the arrows to put them in playing order.
 2. **Generate:** while the pipeline runs, the page shows a log of its events and a progress bar. The bar moves on as each line is transcribed, and the line count in the log updates in place.

@@ -55,10 +55,12 @@ Run the CLI from the repo root. The code imports `src.agent...`, and output path
 ### API server
 
 ```sh
-cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py   # uvicorn on 127.0.0.1:8000, with reload
+cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py   # uvicorn on 0.0.0.0:8000 (all IPv4 interfaces), with reload
 ```
 
 - The web UI is at http://127.0.0.1:8000/. Its files are served straight from `src/ui/`, so after editing them you only reload the page. The server doesn't need a restart.
+- `main.py` binds to `0.0.0.0`, so other machines on the network can reach the server. There is no authentication, so anyone who can reach the port can start runs that use the `OPENAI_API_KEY`.
+  - A page opened from another machine is served over plain http from an origin other than localhost. That isn't a secure context, so APIs such as `crypto.randomUUID` and `navigator.clipboard` don't exist there. Don't rely on them in `src/ui/`.
 
 - Python needs both directories on its path. The API's own modules import each other by bare name (`from models import ...`, `from services import ...`), which needs `src/api`, and it imports the agent as `src.agent`, which needs the repo root. Its `models` package has nothing to do with `src/agent/models`.
 - Converting to audio, in any format, calls the system `ffmpeg` binary, which decodes the SoundFont's mp3 recordings. It also needs internet access the first time each recording is used: recordings are downloaded from storage.googleapis.com and cached in `~/.cache/midi-maker/sgm_plus` (under `$XDG_CACHE_HOME` if that is set). `MIDI_API_SOUNDFONT_CACHE` (environment or `.env`) moves the cache. Point it at a scratch directory when testing.
