@@ -1,16 +1,10 @@
-from asyncio import Lock
-from collections.abc import AsyncIterator
-from typing import Any
+import asyncio
 
-from pydantic import BaseModel, Field
-import time
+from pydantic import BaseModel
 
 class Task(BaseModel):
-    start: float = Field(default_factory=time.monotonic)
-    lines_total: int | None = None
-    lines_done: int = 0
-    agent_run: AsyncIterator[dict[str, Any] | Any]
-    lock: Lock = Field(default_factory=Lock)
+    agent_run: asyncio.Task
+    events: asyncio.Queue
     output: str
 
     model_config = {
