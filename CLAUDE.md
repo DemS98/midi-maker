@@ -6,9 +6,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 An agent that turns a photo, scan, or PDF of printed sheet music into a MIDI file. It is a LangGraph pipeline (`src/agent/`) that uses OpenAI vision models through `langchain_openai`. It writes MIDI with `python-midi/`, a copy of the `python-midi` library (imported as `midi`) that is kept in this repo.
 
+The graph has two front ends: the `generate-midi.sh` CLI, and a FastAPI app in `src/api/` (see [HTTP API](#http-api-srcapi)).
+
 ## Commands
 
-Run everything from the repo root. The code imports `src.agent...`, and output paths are relative to the current directory.
+Run the CLI from the repo root. The code imports `src.agent...`, and output paths are relative to the current directory.
 
 ```sh
 ./generate-midi.sh path/to/sheet.png   # full run; creates .venv and installs requirements.txt the first time
@@ -16,9 +18,12 @@ Run everything from the repo root. The code imports `src.agent...`, and output p
 ./generate-midi.sh score.pdf           # every page of a PDF; images and PDFs can be mixed
 ```
 
-- A run writes `output.mid` (`tools.OUTPUT_PATH`) and redraws `graph.png` (a Mermaid render of the graph, gitignored) in the current directory. A full run takes several minutes at `high` reasoning effort.
+- It needs Python 3.11 or newer, because `models/state.py` uses `typing.NotRequired`. The existing `.venv` is 3.13.
+- The script installs requirements only when it creates `.venv`. After `requirements.txt` changes, run `.venv/bin/pip install -r requirements.txt`. A `.venv` made before the API was added lacks `fastapi`, `uvicorn` and `python-multipart`.
+- A run writes `output.mid` and redraws `graph.png` (a Mermaid render of the graph, gitignored) in the current directory. A full run takes several minutes at `high` reasoning effort.
+- The graph doesn't choose the output file. The caller passes it in as `AgentState.output`: the script passes `output.mid`, and the API passes a temp file.
 - It needs `OPENAI_API_KEY` in `.env`; `.env.example` is the template. The Claude settings block reads of `.env`, so leave that file alone.
-- `test/` holds one sample, Wonderwall (piano, 7 pages, about 6 px staff spacing): `wonderwall1-7.png`, the same pages as `wonderwall.pdf` (a PDF of scans, which renders pixel-identical to the PNGs), and `output.mid` from an earlier run.
+- `test/` holds one sample: `wonderwall.pdf` (Wonderwall, piano, 7 pages of scans, about 6 px staff spacing) and `output.mid` from an earlier run.
 - The settings in `src/agent/config.py` can be overridden with environment variables or `.env`:
   - `MIDI_AGENT_MODEL` / `MIDI_AGENT_MODEL_CHEAP`: model names
   - `MIDI_AGENT_REASONING_EFFORT`: reasoning effort
@@ -31,7 +36,11 @@ Run everything from the repo root. The code imports `src.agent...`, and output p
   print([l.bars for l in split_systems(b64encode(open('sheet.png','rb').read()).decode(), 2)])"
   ```
   The `2` is the number of staves per system (2 for a piano grand staff). The output is the bar count of each line, with `None` where the bars couldn't be counted.
-  For a PDF, get the pages first with `from src.agent.pages import read_pages; pages = read_pages(['score.pdf'])`, then pass each `page['image']` to `split_systems`.
+  For a PDF, render the pages with `read_pages` first. This runs on the sample in about 2 s and prints one list of bar counts per page, or `None` for a page that didn't split. Currently all 7 pages split, into 34 lines:
+  ```sh
+  .venv/bin/python -c "from src.agent.pages import read_pages; from src.agent.imaging import split_systems; \
+  print([s and [l.bars for l in s] for s in (split_systems(p['image'], 2) for p in read_pages(['test/wonderwall.pdf']))])"
+  ```
   `notation.check_system` / `notation.to_score` are pure functions over the pydantic models, so you can test them the same way.
 - The main app has no test suite and no linter configured.
 
@@ -43,11 +52,27 @@ Run everything from the repo root. The code imports `src.agent...`, and output p
   - run all tests: `cd python-midi && ../.venv/bin/python -m pytest`
   - run one test: `../.venv/bin/python -m pytest tests/test_events.py::<test_name>`
 
+### API server
+
+```sh
+cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py   # uvicorn on 127.0.0.1:8000, with reload
+```
+
+- Python needs both directories on its path. The API's own modules import each other by bare name (`from models import ...`, `from services import ...`), which needs `src/api`, and it imports the agent as `src.agent`, which needs the repo root. Its `models` package has nothing to do with `src/agent/models`.
+- Converting to mp3 or ogg calls the system `ffmpeg` binary. WAV doesn't need it.
+- Uploads are checked against the content type the client declares, not against the file. curl sends `.webp` and `.mid` as `application/octet-stream`, which gets a 400, so add `;type=image/webp` or `;type=audio/midi`.
+- In API modules, get loggers with `config.log.get_logger(name)`, not `logging.getLogger(__name__)`. The modules are imported by bare name, so `__name__` is something like `controllers.midi`. That logger isn't under `src.api`, so its INFO and DEBUG messages are dropped.
+
 ## Architecture
 
 ### Graph (`src/agent/graph.py`)
 
-The input is `AgentState.pages`, a list of `{image, mime_type}` (base64), one per page in playing order. `pages.read_pages` builds it from the files given on the command line, so the graph only ever sees images:
+The input has two parts:
+
+- `AgentState.pages`: a list of `{image, mime_type}` (base64), one per page in playing order.
+- `AgentState.output`: the path of the MIDI file to write.
+
+`pages.read_pages` builds the pages from the input files (command-line arguments or API uploads), so the graph only ever sees images:
 
 - An image file is one page.
 - Each PDF page is rendered with `pypdfium2` to a grayscale PNG. A scan (a raster image covering at least a quarter of the page) is rendered at that image's own resolution. A vector page is rendered at the dpi that puts its staff spacing at `imaging.TARGET_STAFF_SPACING`, measured on a 150 dpi probe render, or at 200 dpi if no staves are found. Both are capped at `imaging.MAX_WIDTH` px wide.
@@ -65,9 +90,35 @@ The input is `AgentState.pages`, a list of `{image, mime_type}` (base64), one pe
    - `notation.check_system` checks it: bar numbering, staves per bar, and voice durations against the meter.
    - Any errors are sent back with `RETRY_PROMPT`, up to `MAX_RETRIES` times, and the attempt with the fewest errors is kept.
    - The bar count from the barlines is only checked on attempt 1 and is never put in the prompt, because the model would anchor on it. A mismatch only asks the model to recount, since barline detection can also be wrong.
-4. **`render_midi`**: sorts the transcriptions by their position in `lines` (so pages play in order), runs `notation.to_score` on all of them as one piece, then `tools.write_midi`.
+   - With `VERIFY` on, a line that passed the checks gets one fresh proofreading call (`VERIFY_PROMPT` plus `describe_system` of the kept attempt). The proofread version replaces it only if it also passes the checks.
+4. **`render_midi`**: sorts the transcriptions by their position in `lines` (so pages play in order), runs `notation.to_score` on all of them as one piece, then `tools.write_midi(score, state["output"])`.
 
 `AgentState.transcriptions` uses an `operator.add` reducer because parallel lines finish in any order.
+
+### HTTP API (`src/api/`)
+
+A FastAPI app with one router, `controllers/midi.py`, under `/midi`. It uses only what `src/agent/__init__.py` exports (`get_graph`, `elapsed`, `read_pages`, `Page`).
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /generate` | Takes form field `sheets` (PNG, JPEG, WebP or PDF). Copies each upload to a temp file, runs `read_pages`, deletes the temp files, and returns a task id from `services.Agent.start`. Each temp file's extension comes from the declared content type, because `read_pages` uses the extension to tell an image from a PDF. |
+| `GET /progress/{task_id}` | Server-sent events, one per graph node update (`read_layout`, `split_pages`, `transcribe_line`, `render_midi`), then `end`. |
+| `GET /download/{task_id}` | Forgets the task, waits for the run to finish, returns the MIDI file, then deletes the file. |
+| `POST /convert` | Takes form fields `midi` and `format` (`mp3`/`ogg`/`wav`) and renders the MIDI to audio with `services/audio.py`. It doesn't use the graph. |
+
+- `services.Agent` keeps its tasks in an in-memory dict, so they are lost on restart and aren't shared between worker processes. A `models.Task` holds the run's `asyncio.Task`, an `asyncio.Queue` of `Event`s, and the path of its own temp `.mid`, which is passed in as `AgentState.output`.
+- `start` launches the run immediately with `asyncio.create_task`, so it must be called from inside the event loop, as the async `/generate` handler does. The run goes ahead whether or not any client follows it. `Agent.__run_agent` reads `graph.astream(...)`, turns each node update into an `Event`, and puts it on the task's queue. Its `finally` always queues an `end` event, even when the run fails.
+- `/progress` (`Agent.updates`) takes events off the queue, so each event reaches only one reader:
+  - Events queued before a stream opens are delivered when it opens.
+  - Two streams open at once split the events between them.
+  - `end` is put back on the queue after it is read, so every open stream stops, and a stream opened after the run has finished gets only `end`.
+- `/download` (`Agent.result`) removes the task from the dict first, then waits for the run under `asyncio.shield`. A `/progress` stream that is already open keeps going, because it holds its own reference to the task. After the removal, a new `/progress` gets a single `not_found` event and another `/download` gets a 404. The intended order is still one `/progress` stream to `end`, then `/download`, which by then just returns the finished file.
+- uvicorn doesn't cancel a handler when its client disconnects (checked with uvicorn 0.54 and Starlette 1.10). A `/download` whose client has gone keeps waiting, and its `BackgroundTask` still deletes the `.mid`. The file is lost, and a retry gets a 404. If the handler really is cancelled, the `shield` keeps the run going, but the task is already gone, so its `.mid` is never served or deleted.
+- A task that is never downloaded keeps its entry in the dict and leaves its `.mid` in the temp directory.
+- Errors inside a run never reach the exception handlers. `__run_agent` catches exceptions from the graph (an OpenAI error, for example) and only logs them. `/progress` still ends with the usual `end` event, so a failed run shows up in the stream only as a missing `render_midi` event. `/download` finds the temp `.mid` empty and raises `MidiReadError("MIDI file was not generated")`, which gives a 400. A page that isn't sheet music ends the same way at `/download`.
+- `services/audio.py` is a small additive synthesizer in numpy, with one timbre per GM instrument family and noise bursts on channel 9. It uses no soundfont or synth library. WAV is written with `wave`; mp3 and ogg are made by piping PCM into ffmpeg. Audio rendering is CPU-bound, so `/convert` runs it in the threadpool.
+- `main.py` maps the custom exceptions in `errors/` to status codes: `UnsupportedMediaError` (raised from the request models' pydantic validators) and `MidiReadError` (raised by `services/audio.py` for a bad `/convert` upload, and by `/download` when the run produced no MIDI) give 400, `TaskNotFoundError` gives 404, and anything else gives 500 with the generic message "Something has gone wrong in the server". `SheetReadError`, which `/generate` raises when `read_pages` fails, has no handler, so it gets that generic 500 and its own message never reaches the client.
+- Logging is configured when `controllers/midi.py` is imported (`config/log.py`): `src.agent` at INFO, `src.api` at DEBUG.
 
 ### Core design rule: the model reads, code computes
 
@@ -76,6 +127,7 @@ The input is `AgentState.pages`, a list of `{image, mime_type}` (base64), one pe
 - key signatures, and accidentals carrying through the bar (per staff, across voices)
 - ties
 - tuplet ratios
+- octave lines (8va/8vb)
 - pickup bars
 - repeat and ending expansion (`play_order`)
 - dynamics → velocity
@@ -96,5 +148,6 @@ Don't ask the model for MIDI numbers or ticks. An earlier single-shot design did
 
 ### LLM and inputs
 
+- `llm.get_llm` always builds a `ChatOpenAI`, so `MIDI_AGENT_MODEL*` must name OpenAI models.
 - `llm.get_llm` is cached per model name. Don't pass `temperature`, because the GPT-5-family reasoning models reject anything other than the default.
 - Accuracy has mostly been tested on low-resolution previews, about 536 px wide with about 4.5 px staff spacing. On those, reading pitches, not the bar structure, is what limits accuracy.
