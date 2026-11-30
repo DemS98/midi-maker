@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 An agent that turns a photo, scan, or PDF of printed sheet music into a MIDI file. It is a LangGraph pipeline (`src/agent/`) that uses OpenAI vision models through `langchain_openai`. It writes MIDI with `python-midi/`, a copy of the `python-midi` library (imported as `midi`) that is kept in this repo.
 
-The graph has two front ends: the `generate-midi.sh` CLI, and a FastAPI app in `src/api/` (see [HTTP API](#http-api-srcapi)).
+The graph has two front ends: the `generate-midi.sh` CLI, and a FastAPI app in `src/api/` (see [HTTP API](#http-api-srcapi)). The FastAPI app also serves a browser UI from `src/ui/` (see [Web UI](#web-ui-srcui)).
 
 ## Commands
 
@@ -58,8 +58,10 @@ Run the CLI from the repo root. The code imports `src.agent...`, and output path
 cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py   # uvicorn on 127.0.0.1:8000, with reload
 ```
 
+- The web UI is at http://127.0.0.1:8000/. Its files are served straight from `src/ui/`, so after editing them you only reload the page. The server doesn't need a restart.
+
 - Python needs both directories on its path. The API's own modules import each other by bare name (`from models import ...`, `from services import ...`), which needs `src/api`, and it imports the agent as `src.agent`, which needs the repo root. Its `models` package has nothing to do with `src/agent/models`.
-- Converting to mp3 or ogg calls the system `ffmpeg` binary. WAV doesn't need it.
+- Converting to audio, in any format, calls the system `ffmpeg` binary, which decodes the SoundFont's mp3 recordings. It also needs internet access the first time each recording is used: recordings are downloaded from storage.googleapis.com and cached in `~/.cache/midi-maker/sgm_plus` (under `$XDG_CACHE_HOME` if that is set). `MIDI_API_SOUNDFONT_CACHE` (environment or `.env`) moves the cache. Point it at a scratch directory when testing.
 - Uploads are checked against the content type the client declares, not against the file. curl sends `.webp` and `.mid` as `application/octet-stream`, which gets a 400, so add `;type=image/webp` or `;type=audio/midi`.
 - In API modules, get loggers with `config.log.get_logger(name)`, not `logging.getLogger(__name__)`. The modules are imported by bare name, so `__name__` is something like `controllers.midi`. That logger isn't under `src.api`, so its INFO and DEBUG messages are dropped.
 
@@ -102,7 +104,7 @@ A FastAPI app with one router, `controllers/midi.py`, under `/midi`. It uses onl
 | Endpoint | What it does |
 | --- | --- |
 | `POST /generate` | Takes form field `sheets` (PNG, JPEG, WebP or PDF). Copies each upload to a temp file, runs `read_pages`, deletes the temp files, and returns a task id from `services.Agent.start`. Each temp file's extension comes from the declared content type, because `read_pages` uses the extension to tell an image from a PDF. |
-| `GET /progress/{task_id}` | Server-sent events, one per graph node update (`read_layout`, `split_pages`, `transcribe_line`, `render_midi`), then `end`. |
+| `GET /progress/{task_id}` | Server-sent events, one per graph node update (`read_layout`, `split_pages`, `transcribe_line`, `render_midi`), then `error` if the graph raised, then `end`. `fastapi.sse` JSON-encodes each event's `data`, so a message arrives as a quoted JSON string. |
 | `GET /download/{task_id}` | Forgets the task, waits for the run to finish, returns the MIDI file, then deletes the file. |
 | `POST /convert` | Takes form fields `midi` and `format` (`mp3`/`ogg`/`wav`) and renders the MIDI to audio with `services/audio.py`. It doesn't use the graph. |
 
@@ -115,10 +117,37 @@ A FastAPI app with one router, `controllers/midi.py`, under `/midi`. It uses onl
 - `/download` (`Agent.result`) removes the task from the dict first, then waits for the run under `asyncio.shield`. A `/progress` stream that is already open keeps going, because it holds its own reference to the task. After the removal, a new `/progress` gets a single `not_found` event and another `/download` gets a 404. The intended order is still one `/progress` stream to `end`, then `/download`, which by then just returns the finished file.
 - uvicorn doesn't cancel a handler when its client disconnects (checked with uvicorn 0.54 and Starlette 1.10). A `/download` whose client has gone keeps waiting, and its `BackgroundTask` still deletes the `.mid`. The file is lost, and a retry gets a 404. If the handler really is cancelled, the `shield` keeps the run going, but the task is already gone, so its `.mid` is never served or deleted.
 - A task that is never downloaded keeps its entry in the dict and leaves its `.mid` in the temp directory.
-- Errors inside a run never reach the exception handlers. `__run_agent` catches exceptions from the graph (an OpenAI error, for example) and only logs them. `/progress` still ends with the usual `end` event, so a failed run shows up in the stream only as a missing `render_midi` event. `/download` finds the temp `.mid` empty and raises `MidiReadError("MIDI file was not generated")`, which gives a 400. A page that isn't sheet music ends the same way at `/download`.
-- `services/audio.py` is a small additive synthesizer in numpy, with one timbre per GM instrument family and noise bursts on channel 9. It uses no soundfont or synth library. WAV is written with `wave`; mp3 and ogg are made by piping PCM into ffmpeg. Audio rendering is CPU-bound, so `/convert` runs it in the threadpool.
+- Errors inside a run never reach the exception handlers. `__run_agent` catches exceptions from the graph (an OpenAI error, for example), logs them, and queues an `error` event with the fixed message "MIDI agent error". The exception's own text stays in the server log. `/progress` then ends with the usual `end` event. `/download` finds the temp `.mid` empty and raises `MidiReadError("MIDI file was not generated")`, which gives a 400. A page that isn't sheet music ends the same way at `/download`.
+- `services/audio.py` renders MIDI so that it sounds like the web UI's playback. It mixes the same SGM+ SoundFont recordings the same way Magenta.js's `Instrument.playNote` does on Tone.js 14. The module docstring has the rules: velocity picks the recording, there is a 0.1 s fade after note-off plus the recording's release part, and missing instruments or pitches are silent.
+  - The output is stereo at the browser's level. The one difference: a mix that would clip in the browser is scaled down to −1 dBFS.
+  - The recordings are fetched with 8 at a time downloading and decoding.
+  - On `test/output.mid` it renders in about 2.5 s with a warm cache, plus a few seconds for 50 downloads the first time.
+  - Checked against Chromium rendering the same notes through Magenta's own `playNote` in `Tone.Offline`: correlation 0.9998 on the piano sample, and 1.0000 on a violin-and-drums file that includes notes longer than a recording's held part.
+  - WAV is written with `wave`; mp3 and ogg are made by piping PCM into ffmpeg. Rendering is CPU-bound, so `/convert` runs it in the threadpool.
 - `main.py` maps the custom exceptions in `errors/` to status codes: `UnsupportedMediaError` (raised from the request models' pydantic validators) and `MidiReadError` (raised by `services/audio.py` for a bad `/convert` upload, and by `/download` when the run produced no MIDI) give 400, `TaskNotFoundError` gives 404, and anything else gives 500 with the generic message "Something has gone wrong in the server". `SheetReadError`, which `/generate` raises when `read_pages` fails, has no handler, so it gets that generic 500 and its own message never reaches the client.
 - Logging is configured when `controllers/midi.py` is imported (`config/log.py`): `src.agent` at INFO, `src.api` at DEBUG.
+
+### Web UI (`src/ui/`)
+
+Plain HTML, CSS and JavaScript ES modules, with no build step. `main.py` mounts the directory as `StaticFiles` at `/`, after the router, because a mount at `/` catches every path. The UI and the API share an origin, so the API needs no CORS.
+
+- `api.js` is a thin client for the four endpoints. `terminal.js` turns a read-only `<textarea>` into a small terminal: `\n` ends a line, and the text written after `\r` replaces the current line. `app.js` holds the state and wires up the page.
+- Flow: `POST /generate`, then an `EventSource` on `/progress`, then `/download`, then playback. `/download` is called after failed runs too, because it is what removes the task on the server. The MIDI is kept in memory as a `File`. `/convert` runs at most once per format for each MIDI: the pending promise is cached and dropped on failure.
+- The stream is closed as soon as `end` arrives. Otherwise the server's `retry: 5000` makes the browser reconnect, and it gets `end` again.
+- `error` is also the name of EventSource's own connection-failure event. A server-sent `error` arrives as a `MessageEvent` with `data`, and a connection failure as a plain `Event`. `api.followProgress` tells them apart that way.
+- Progress: `transcribe_line` events overwrite one log line through `\r`. The bar moves through fixed stages (`STAGE` in `app.js`), and the transcription span is filled from the `<done>/<total>` in the message. The message is parsed rather than the events counted, so an event missed during a reconnect doesn't skew the bar. If the server's message wording changes, update the parsing in `onProgressEvent`.
+- Playback uses `html-midi-player` 1.6.0 (`<midi-player>` and a piano-roll `<midi-visualizer>`), on Magenta.js `core` 1.23.1 and Tone.js 14.7.58. All three load from jsDelivr, and the SGM+ SoundFont loads from storage.googleapis.com. If the scripts fail to load, the page disables playback, and generating and downloading still work.
+  - `services/audio.py` copies this player's sound for `/convert`. If you change the player's `sound-font`, or the Magenta or Tone versions, check `audio.py` against them.
+  - The visualizer is bound with `player.addVisualizer()` in JS, not with the player's `visualizer="#id"` attribute. The bundle defines `<midi-player>` before `<midi-visualizer>`, so with a deferred script the attribute's selector is resolved while the visualizer is still a plain element, and the binding is silently dropped.
+  - A bound visualizer only receives the notes when playback starts. `app.js` therefore parses the blob once with `core.blobToNoteSequence` and sets `noteSequence` on both elements.
+  - Note colours come from the `--note-rgb` and `--note-active-rgb` CSS tokens through the visualizer's `config`, which is set again when the colour scheme changes.
+  - The player moves the visualizer only through note events during playback, and Magenta's piano roll only ever scrolls forward. `seekVisualizer` in `app.js` keeps the roll in step on two events:
+    - the seek bar's `input` event, which is composed, so it reaches the `<midi-player>` host;
+    - the player's `start` event, because pressing play after the end restarts from 0.
+    It maps time to x as `time × PIXELS_PER_SECOND`, which is the config's `pixelsPerTimeStep`.
+  - A new MIDI starts the roll's `scrollLeft` at 0. Otherwise the roll keeps the last piece's position, because the visualizer redraws inside the same scrolling box.
+- The upload check is against the declared content type, so a file whose browser-assigned type isn't one the API accepts is re-wrapped with the type its extension implies.
+- There are no UI tests. To exercise the page without model calls, run the real app with `services.Agent`'s compiled graph swapped for a fake: replace `_AGENT._Agent__agent` in `sys.modules["controllers.midi"]`, because `controllers/__init__.py` re-exports the router under the name `midi`. Then drive it with Playwright against the system `/usr/bin/chromium`.
 
 ### Core design rule: the model reads, code computes
 

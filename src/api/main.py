@@ -1,5 +1,8 @@
+from pathlib import Path
+
 from fastapi import FastAPI, APIRouter, Request
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from controllers import midi
 from errors import UnsupportedMediaError, MidiReadError, TaskNotFoundError
@@ -7,6 +10,10 @@ from errors import UnsupportedMediaError, MidiReadError, TaskNotFoundError
 app = FastAPI()
 
 app.include_router(midi)
+
+# The web UI (src/ui), served from the same origin as the API so it needs no CORS. A mount at "/"
+# catches every path, so it must come after the routes.
+app.mount("/", StaticFiles(directory=Path(__file__).resolve().parent.parent / "ui", html=True), name="ui")
 
 @app.exception_handler(UnsupportedMediaError)
 async def unsupport_media_error_handler(request: Request, exc: UnsupportedMediaError):

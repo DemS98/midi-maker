@@ -1,6 +1,6 @@
 # midi-maker
 
-Turns a photo, scan, or PDF of printed sheet music into a MIDI file. You can run it from the command line or as an HTTP API. The API can also render a MIDI file to audio.
+Turns a photo, scan, or PDF of printed sheet music into a MIDI file. You can run it from the command line, from a web page in your browser, or as an HTTP API. The web page plays the result back, and the API and the web page can both save it as audio.
 
 midi-maker is a [LangGraph](https://github.com/langchain-ai/langgraph) pipeline built around OpenAI vision models. It is experimental. Expect wrong notes, especially on small or blurry images.
 
@@ -54,7 +54,7 @@ The model only reports what is printed on the page. Everything that takes music 
 
 ## Setup and usage
 
-You need Python 3.11 or newer, a Unix shell, and an OpenAI API key. To convert MIDI to mp3 or ogg through the API, you also need [ffmpeg](https://ffmpeg.org/).
+You need Python 3.11 or newer, a Unix shell, and an OpenAI API key. To convert MIDI to audio (mp3, ogg or wav) through the web page or the API, you also need [ffmpeg](https://ffmpeg.org/).
 
 ```sh
 cp .env.example .env          # then put your OPENAI_API_KEY in .env
@@ -73,20 +73,36 @@ cp .env.example .env          # then put your OPENAI_API_KEY in .env
 - **Run time:** a full run usually takes several minutes, and progress is logged as each line finishes.
 - **Pages:** pass one image per page, or PDFs, in playing order; they become a single `output.mid`. You can mix the two: every page of a PDF is used, in order. The layout (staves, tempo, starting time signature) is read from the first page only, so every page must use the same staves. The pages' lines are all transcribed in parallel, so a long piece sends many model requests at once.
 
-### HTTP API
+### Server: web page and HTTP API
 
-The API in `src/api/` is a [FastAPI](https://fastapi.tiangolo.com/) app that runs the same pipeline. Create `.venv` first, either by running `./generate-midi.sh` once or with `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`. Then start the server:
+The server in `src/api/` is a [FastAPI](https://fastapi.tiangolo.com/) app. It runs the same pipeline, and serves both the web page and the HTTP API. Create `.venv` first, either by running `./generate-midi.sh` once or with `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`. Then start the server:
 
 ```sh
 cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py
 ```
 
-It listens on `http://127.0.0.1:8000`, reloads when the code changes, and serves interactive docs at `/docs`.
+It listens on `http://127.0.0.1:8000` and reloads when the code changes.
+
+#### Web page
+
+Open `http://127.0.0.1:8000/` in a browser.
+
+1. **Add your sheets:** drop PNG, JPEG, WebP or PDF files on the page, or browse for them. Use the arrows to put them in playing order.
+2. **Generate:** while the pipeline runs, the page shows a log of its events and a progress bar. The bar moves on as each line is transcribed, and the line count in the log updates in place.
+3. **Listen:** when the run finishes, the MIDI file plays in the page with real instrument sounds. A piano roll shows the notes and follows playback, including when you seek.
+4. **Download:** save the result as MIDI, MP3, OGG or WAV. The audio files are made by the server, and sound the same as the playback in the page.
+
+- **Keep the page open while it runs:** after a reload or after closing the tab, the page can't pick the run up again, so it asks before you leave.
+- **Playback needs internet access:** the player's scripts load from [jsDelivr](https://www.jsdelivr.com/) and its instrument sounds from Google's storage. Without them, the page can still generate and download files, but it can't play them.
+
+#### HTTP API
+
+Interactive docs are at `http://127.0.0.1:8000/docs`.
 
 | Endpoint | Send | Get back |
 | --- | --- | --- |
 | `POST /midi/generate` | Form field `sheets`, once per file: PNG, JPEG, WebP or PDF, in playing order | `{"task": "<id>", "message": "Started agent"}` |
-| `GET /midi/progress/<id>` | | Server-sent events as the run goes: `read_layout`, `split_pages`, one `transcribe_line` per line, `render_midi`, then `end` |
+| `GET /midi/progress/<id>` | | Server-sent events as the run goes: `read_layout`, `split_pages`, one `transcribe_line` per line, `render_midi`, then `end`. If the run fails, `error` replaces the events that were still to come, and `end` follows it. Each event's data is a JSON-encoded string |
 | `GET /midi/download/<id>` | | The MIDI file, once the run has finished |
 | `POST /midi/convert` | Form fields `midi` (a MIDI file) and `format` (`mp3`, `ogg` or `wav`) | The audio file |
 
@@ -103,13 +119,16 @@ curl -F "midi=@piece.mid;type=audio/midi" -F format=mp3 -o piece.mp3 http://127.
 - **Open one progress stream per task:** each event goes to only one `/midi/progress` connection. Two connections open at once split the events between them, although both still get `end`.
 - **Each task can be downloaded once:** calling `/midi/download` forgets the task straight away, and the MIDI file is deleted after it's sent. After that, `/midi/progress` gets `not_found` and `/midi/download` gets a 404. If your connection drops while `/midi/download` is waiting, the server still deletes the file when the run ends, so the file is lost. If you follow `/midi/progress` to `end` first, `/midi/download` doesn't have to wait. Tasks are kept in memory, so restarting the server loses them. A task that is never downloaded stays on the server until then.
 - **File types:** the API checks the content type each upload declares. curl sets it from the file extension for `.png`, `.jpg` and `.pdf`, but sends `.webp` and `.mid` as `application/octet-stream`, which is rejected. For those, add the type yourself, as in `;type=image/webp` or `;type=audio/midi`.
-- **Audio:** `/midi/convert` uses a simple built-in synthesizer, with one sound per instrument family and no soundfont. Use it to check the notes, not as a realistic recording.
+- **Audio:** `/midi/convert` plays the MIDI with the SGM+ SoundFont, a set of recorded General MIDI instruments and drums. These are the same recordings the web page plays, mixed the same way, so the file sounds like the playback in the page.
+  - **First use:** each recording is downloaded from Google's storage the first time a conversion uses it, so the first conversions need internet access.
+  - **Cache:** recordings are cached in `~/.cache/midi-maker/sgm_plus`, or `$XDG_CACHE_HOME/midi-maker/sgm_plus` if that variable is set. Set `MIDI_API_SOUNDFONT_CACHE` to use another directory.
+  - **Output:** stereo, at the same volume as the page's playback. It is turned down only where the page's playback would distort.
 - **Errors:** errors come back as JSON with a `message` field: 400 for an unsupported file type, an unreadable MIDI file, or a run that produced no MIDI file, 404 for an unknown task, and 500 for anything else, including a sheet file that can't be opened. For an unknown or already downloaded task, `/midi/progress` sends a single `not_found` event instead.
-- **When a run fails:** if the pipeline fails partway through (for example, on an OpenAI error), `/midi/progress` still sends `end`, but no `render_midi` event comes before it. `/midi/download` returns a 400 with the message "MIDI file was not generated". The actual error is in the server log. `/midi/download` returns the same 400 when the first page isn't sheet music, which `/midi/progress` reports in its `read_layout` event.
+- **When a run fails:** if the pipeline fails partway through (for example, on an OpenAI error), `/midi/progress` sends an `error` event with the message "MIDI agent error", then `end`. `/midi/download` returns a 400 with the message "MIDI file was not generated". The actual error is in the server log. `/midi/download` returns the same 400 when the first page isn't sheet music, which `/midi/progress` reports in its `read_layout` event.
 
 ### Configuration
 
-Set these environment variables in `.env` or in your shell. They apply to both the command line and the API.
+Set these environment variables in `.env` or in your shell. The `MIDI_AGENT_` settings apply to the command line, the web page and the API.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -119,6 +138,7 @@ Set these environment variables in `.env` or in your shell. They apply to both t
 | `MIDI_AGENT_MAX_RETRIES` | `2` | How many times a line that fails the checks is re-read |
 | `MIDI_AGENT_VERIFY` | `0` | Set to `1` to add a proofreading pass per line (one extra model call each) |
 | `MIDI_AGENT_DEBUG_DIR` | unset | Saves the line images and every transcription attempt to this directory |
+| `MIDI_API_SOUNDFONT_CACHE` | `~/.cache/midi-maker/sgm_plus` | Server only: where the SoundFont recordings used for audio conversion are cached |
 
 ## What it can read
 
@@ -132,9 +152,15 @@ Set these environment variables in `.env` or in your shell. They apply to both t
 ```
 generate-midi.sh     Command-line entry point: sets up .venv and runs the pipeline
 src/api/
-  main.py            HTTP API entry point and error responses
+  main.py            Server entry point: error responses, and serves the web page
   controllers/       The /midi endpoints
-  services/          Runs the pipeline for each task; MIDI-to-audio synthesizer
+  services/          Runs the pipeline for each task; renders MIDI to audio with the SoundFont
+src/ui/              Web page: plain HTML, CSS and JavaScript, no build step
+  index.html         Page structure
+  style.css          Styles, in light and dark themes
+  app.js             Sheets, progress, playback and downloads
+  api.js             Client for the /midi endpoints
+  terminal.js        Progress log whose last line can update in place
 src/agent/
   graph.py           The pipeline steps and how they connect
   pages.py           Loads the input files; renders PDF pages to images
@@ -149,3 +175,5 @@ python-midi/         Bundled copy of the python-midi library
 ## Credits
 
 MIDI files are written with a bundled copy of [python-midi](https://github.com/vishnubob/python-midi) by Giles Hall, released under the MIT license (see `python-midi/LICENSE`).
+
+The web page plays MIDI with [html-midi-player](https://github.com/cifkao/html-midi-player) by Ondřej Cífka (BSD-2-Clause). It is built on [Magenta.js](https://github.com/magenta/magenta-js) (Apache-2.0) and [Tone.js](https://github.com/Tonejs/Tone.js) (MIT), and all three load from jsDelivr. Its instrument sounds, and those of the API's audio conversion, come from the SGM+ SoundFont hosted by the Magenta project.
