@@ -20,6 +20,9 @@ class Generate(BaseModel):
 
         return v
 
+class Login(BaseModel):
+    password: str
+
 class Convert(BaseModel):
     midi: UploadFile
     format: Literal["mp3", "ogg", "wav"]

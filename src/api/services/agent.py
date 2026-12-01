@@ -38,6 +38,7 @@ class Agent:
 
                     await queue.put(Event(message=message, name=node))
         except Exception as err:
+            await queue.put(Event(message="MIDI agent error", name="error"))
             self.__log.error(err)
         finally:
             await queue.put(Event(message=f"Finished in {elapsed(start)}.", name="end"))

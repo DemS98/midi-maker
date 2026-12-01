@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MIDI Maker</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M13 8v11.2A4 4 0 1 0 15 23V12h6V8z' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <!-- MIDI playback: html-midi-player's <midi-player>/<midi-visualizer> web components, built on Magenta.js (global `core`) and Tone.js. -->
+  <script defer src="https://cdn.jsdelivr.net/combine/npm/tone@14.7.58,npm/@magenta/music@1.23.1/es6/core.js,npm/html-midi-player@1.6.0"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div class="page">
+    <header class="masthead">
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26"><path d="M9 3v11.3A3.5 3.5 0 1 0 11 17.5V8h6V3z" fill="currentColor"/></svg>
+      </span>
+      <div>
+        <h1>MIDI Maker</h1>
+        <p class="tagline">Turn photos, scans and PDFs of printed sheet music into a MIDI file.</p>
+      </div>
+      <button type="button" class="btn ghost small" id="sign-out-btn" hidden>Sign out</button>
+    </header>
+
+    <main>
+      <section class="card" aria-labelledby="sheets-title">
+        <h2 id="sheets-title"><span class="step" aria-hidden="true">1</span> Sheets</h2>
+
+        <label class="dropzone" id="dropzone">
+          <input type="file" id="file-input" class="visually-hidden" multiple
+                 accept=".png,.jpg,.jpeg,.webp,.pdf,image/png,image/jpeg,image/webp,application/pdf">
+          <svg class="dropzone-icon" viewBox="0 0 24 24" width="32" height="32" aria-hidden="true">
+            <path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="dropzone-title">Drop sheet music here or <span class="link">browse</span></span>
+          <span class="dropzone-hint">PNG, JPEG, WebP or PDF. Add one image per page, or a multi-page PDF.</span>
+        </label>
+        <p class="notice error" id="sheets-error" role="alert" hidden></p>
+
+        <ol class="sheet-list" id="sheet-list" aria-label="Pages, in playing order" hidden></ol>
+        <p class="hint" id="order-hint" hidden>Pages are played in this order. Use the arrows to move them.</p>
+
+        <div class="actions">
+          <button type="button" class="btn primary" id="generate-btn" disabled>Generate MIDI</button>
+          <button type="button" class="btn ghost" id="clear-btn" hidden>Clear</button>
+        </div>
+      </section>
+
+      <section class="card" id="progress-section" aria-labelledby="progress-title" hidden>
+        <h2 id="progress-title"><span class="step" aria-hidden="true">2</span> Progress</h2>
+
+        <div class="progress-head">
+          <span id="progress-status" role="status">Starting…</span>
+          <span id="progress-percent" class="progress-percent">0%</span>
+        </div>
+        <div class="progress" id="progress-bar" role="progressbar" aria-labelledby="progress-status"
+             aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-state="running">
+          <div class="progress-fill"></div>
+        </div>
+        <p class="notice error" id="progress-error" role="alert" hidden></p>
+
+        <label class="visually-hidden" for="log">Event log</label>
+        <textarea id="log" class="log" rows="10" readonly spellcheck="false"></textarea>
+      </section>
+
+      <section class="card" id="result-section" aria-labelledby="result-title" hidden>
+        <h2 id="result-title"><span class="step" aria-hidden="true">3</span> Result</h2>
+
+        <midi-player id="player" sound-font></midi-player>
+        <midi-visualizer id="piano-roll" type="piano-roll"></midi-visualizer>
+        <p class="notice error" id="player-error" role="alert" hidden></p>
+
+        <div class="download-row">
+          <fieldset class="segmented">
+            <legend class="visually-hidden">Download format</legend>
+            <label><input type="radio" name="format" value="mid" checked><span>MIDI</span></label>
+            <label><input type="radio" name="format" value="mp3"><span>MP3</span></label>
+            <label><input type="radio" name="format" value="ogg"><span>OGG</span></label>
+            <label><input type="radio" name="format" value="wav"><span>WAV</span></label>
+          </fieldset>
+          <button type="button" class="btn primary" id="download-btn">Download MIDI</button>
+        </div>
+        <p class="notice error" id="download-error" role="alert" hidden></p>
+      </section>
+    </main>
+
+    <footer class="footer">
+      Playback by <a href="https://github.com/cifkao/html-midi-player" target="_blank" rel="noopener">html-midi-player</a>
+      (Magenta.js), with the SGM+ SoundFont.
+    </footer>
+  </div>
+
+  <!-- Opened while this browser has no session: on load, and when a /midi request gets a 401. -->
+  <dialog class="login" id="login-dialog" aria-labelledby="login-title" aria-describedby="login-hint">
+    <form class="login-form" id="login-form">
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26"><path d="M9 3v11.3A3.5 3.5 0 1 0 11 17.5V8h6V3z" fill="currentColor"/></svg>
+      </span>
+      <h2 id="login-title">Sign in to MIDI Maker</h2>
+      <p class="login-hint" id="login-hint">Enter the password to use the transcriber.</p>
+      <label class="field">
+        <span>Password</span>
+        <input type="password" id="password" name="password" autocomplete="current-password" required autofocus>
+      </label>
+      <p class="notice error" id="login-error" role="alert" hidden></p>
+      <button type="submit" class="btn primary" id="login-btn">Sign in</button>
+    </form>
+  </dialog>
+</body>
+</html>

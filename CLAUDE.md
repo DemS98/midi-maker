@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 An agent that turns a photo, scan, or PDF of printed sheet music into a MIDI file. It is a LangGraph pipeline (`src/agent/`) that uses OpenAI vision models through `langchain_openai`. It writes MIDI with `python-midi/`, a copy of the `python-midi` library (imported as `midi`) that is kept in this repo.
 
-The graph has two front ends: the `generate-midi.sh` CLI, and a FastAPI app in `src/api/` (see [HTTP API](#http-api-srcapi)).
+The graph has two front ends: the `generate-midi.sh` CLI, and a FastAPI app in `src/api/` (see [HTTP API](#http-api-srcapi)). The FastAPI app also serves a browser UI from `src/ui/` (see [Web UI](#web-ui-srcui)).
 
 ## Commands
 
@@ -22,7 +22,7 @@ Run the CLI from the repo root. The code imports `src.agent...`, and output path
 - The script installs requirements only when it creates `.venv`. After `requirements.txt` changes, run `.venv/bin/pip install -r requirements.txt`. A `.venv` made before the API was added lacks `fastapi`, `uvicorn` and `python-multipart`.
 - A run writes `output.mid` and redraws `graph.png` (a Mermaid render of the graph, gitignored) in the current directory. A full run takes several minutes at `high` reasoning effort.
 - The graph doesn't choose the output file. The caller passes it in as `AgentState.output`: the script passes `output.mid`, and the API passes a temp file.
-- It needs `OPENAI_API_KEY` in `.env`; `.env.example` is the template. The Claude settings block reads of `.env`, so leave that file alone.
+- It needs `OPENAI_API_KEY` in `.env`; `.env.example` is the template. The API server also needs `AGENT_PASSWORD_HASH` (see [API server](#api-server)). The Claude settings block reads of `.env`, so leave that file alone.
 - `test/` holds one sample: `wonderwall.pdf` (Wonderwall, piano, 7 pages of scans, about 6 px staff spacing) and `output.mid` from an earlier run.
 - The settings in `src/agent/config.py` can be overridden with environment variables or `.env`:
   - `MIDI_AGENT_MODEL` / `MIDI_AGENT_MODEL_CHEAP`: model names
@@ -55,11 +55,21 @@ Run the CLI from the repo root. The code imports `src.agent...`, and output path
 ### API server
 
 ```sh
-cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py   # uvicorn on 127.0.0.1:8000, with reload
+cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py   # uvicorn on 0.0.0.0:8000 (all IPv4 interfaces), with reload
 ```
 
+- The web UI is at http://127.0.0.1:8000/. Its files are served straight from `src/ui/`, so after editing them you only reload the page. The server doesn't need a restart.
+- `main.py` binds to `0.0.0.0`, so other machines on the network can reach the server. Every `/midi` endpoint needs a signed-in session (see [Authentication](#authentication)).
+  - A page opened from another machine is served over plain http from an origin other than localhost. That isn't a secure context, so APIs such as `crypto.randomUUID` and `navigator.clipboard` don't exist there. Don't rely on them in `src/ui/`.
+- The server won't start unless `AGENT_PASSWORD_HASH` (environment or `.env`) holds a bcrypt hash of the web UI password. To make one:
+  ```sh
+  .venv/bin/python -c "import bcrypt, getpass; print(bcrypt.hashpw(getpass.getpass().encode(), bcrypt.gensalt()).decode())"
+  ```
+  In `.env` the hash can go in unquoted, because python-dotenv leaves its `$`s alone. In a shell, single-quote it, or the shell expands them.
+- With curl, sign in first and keep the cookie: `curl -c jar -H 'Content-Type: application/json' -d '{"password": "…"}' http://127.0.0.1:8000/auth/login`, then pass `-b jar` to the `/midi` requests.
+
 - Python needs both directories on its path. The API's own modules import each other by bare name (`from models import ...`, `from services import ...`), which needs `src/api`, and it imports the agent as `src.agent`, which needs the repo root. Its `models` package has nothing to do with `src/agent/models`.
-- Converting to mp3 or ogg calls the system `ffmpeg` binary. WAV doesn't need it.
+- Converting to audio, in any format, calls the system `ffmpeg` binary, which decodes the SoundFont's mp3 recordings. It also needs internet access the first time each recording is used: recordings are downloaded from storage.googleapis.com and cached in `~/.cache/midi-maker/sgm_plus` (under `$XDG_CACHE_HOME` if that is set). `MIDI_API_SOUNDFONT_CACHE` (environment or `.env`) moves the cache. Point it at a scratch directory when testing.
 - Uploads are checked against the content type the client declares, not against the file. curl sends `.webp` and `.mid` as `application/octet-stream`, which gets a 400, so add `;type=image/webp` or `;type=audio/midi`.
 - In API modules, get loggers with `config.log.get_logger(name)`, not `logging.getLogger(__name__)`. The modules are imported by bare name, so `__name__` is something like `controllers.midi`. That logger isn't under `src.api`, so its INFO and DEBUG messages are dropped.
 
@@ -97,12 +107,12 @@ The input has two parts:
 
 ### HTTP API (`src/api/`)
 
-A FastAPI app with one router, `controllers/midi.py`, under `/midi`. It uses only what `src/agent/__init__.py` exports (`get_graph`, `elapsed`, `read_pages`, `Page`).
+A FastAPI app with two routers: `controllers/midi.py` under `/midi`, and `controllers/auth.py` under `/auth` (see [Authentication](#authentication)). It uses only what `src/agent/__init__.py` exports (`get_graph`, `elapsed`, `read_pages`, `Page`).
 
 | Endpoint | What it does |
 | --- | --- |
 | `POST /generate` | Takes form field `sheets` (PNG, JPEG, WebP or PDF). Copies each upload to a temp file, runs `read_pages`, deletes the temp files, and returns a task id from `services.Agent.start`. Each temp file's extension comes from the declared content type, because `read_pages` uses the extension to tell an image from a PDF. |
-| `GET /progress/{task_id}` | Server-sent events, one per graph node update (`read_layout`, `split_pages`, `transcribe_line`, `render_midi`), then `end`. |
+| `GET /progress/{task_id}` | Server-sent events, one per graph node update (`read_layout`, `split_pages`, `transcribe_line`, `render_midi`), then `error` if the graph raised, then `end`. `fastapi.sse` JSON-encodes each event's `data`, so a message arrives as a quoted JSON string. |
 | `GET /download/{task_id}` | Forgets the task, waits for the run to finish, returns the MIDI file, then deletes the file. |
 | `POST /convert` | Takes form fields `midi` and `format` (`mp3`/`ogg`/`wav`) and renders the MIDI to audio with `services/audio.py`. It doesn't use the graph. |
 
@@ -115,10 +125,62 @@ A FastAPI app with one router, `controllers/midi.py`, under `/midi`. It uses onl
 - `/download` (`Agent.result`) removes the task from the dict first, then waits for the run under `asyncio.shield`. A `/progress` stream that is already open keeps going, because it holds its own reference to the task. After the removal, a new `/progress` gets a single `not_found` event and another `/download` gets a 404. The intended order is still one `/progress` stream to `end`, then `/download`, which by then just returns the finished file.
 - uvicorn doesn't cancel a handler when its client disconnects (checked with uvicorn 0.54 and Starlette 1.10). A `/download` whose client has gone keeps waiting, and its `BackgroundTask` still deletes the `.mid`. The file is lost, and a retry gets a 404. If the handler really is cancelled, the `shield` keeps the run going, but the task is already gone, so its `.mid` is never served or deleted.
 - A task that is never downloaded keeps its entry in the dict and leaves its `.mid` in the temp directory.
-- Errors inside a run never reach the exception handlers. `__run_agent` catches exceptions from the graph (an OpenAI error, for example) and only logs them. `/progress` still ends with the usual `end` event, so a failed run shows up in the stream only as a missing `render_midi` event. `/download` finds the temp `.mid` empty and raises `MidiReadError("MIDI file was not generated")`, which gives a 400. A page that isn't sheet music ends the same way at `/download`.
-- `services/audio.py` is a small additive synthesizer in numpy, with one timbre per GM instrument family and noise bursts on channel 9. It uses no soundfont or synth library. WAV is written with `wave`; mp3 and ogg are made by piping PCM into ffmpeg. Audio rendering is CPU-bound, so `/convert` runs it in the threadpool.
-- `main.py` maps the custom exceptions in `errors/` to status codes: `UnsupportedMediaError` (raised from the request models' pydantic validators) and `MidiReadError` (raised by `services/audio.py` for a bad `/convert` upload, and by `/download` when the run produced no MIDI) give 400, `TaskNotFoundError` gives 404, and anything else gives 500 with the generic message "Something has gone wrong in the server". `SheetReadError`, which `/generate` raises when `read_pages` fails, has no handler, so it gets that generic 500 and its own message never reaches the client.
+- Errors inside a run never reach the exception handlers. `__run_agent` catches exceptions from the graph (an OpenAI error, for example), logs them, and queues an `error` event with the fixed message "MIDI agent error". The exception's own text stays in the server log. `/progress` then ends with the usual `end` event. `/download` finds the temp `.mid` empty and raises `MidiReadError("MIDI file was not generated")`, which gives a 400. A page that isn't sheet music ends the same way at `/download`.
+- `services/audio.py` renders MIDI so that it sounds like the web UI's playback. It mixes the same SGM+ SoundFont recordings the same way Magenta.js's `Instrument.playNote` does on Tone.js 14. The module docstring has the rules: velocity picks the recording, there is a 0.1 s fade after note-off plus the recording's release part, and missing instruments or pitches are silent.
+  - The output is stereo at the browser's level. The one difference: a mix that would clip in the browser is scaled down to −1 dBFS.
+  - The recordings are fetched with 8 at a time downloading and decoding.
+  - On `test/output.mid` it renders in about 2.5 s with a warm cache, plus a few seconds for 50 downloads the first time.
+  - Checked against Chromium rendering the same notes through Magenta's own `playNote` in `Tone.Offline`: correlation 0.9998 on the piano sample, and 1.0000 on a violin-and-drums file that includes notes longer than a recording's held part.
+  - WAV is written with `wave`; mp3 and ogg are made by piping PCM into ffmpeg. Rendering is CPU-bound, so `/convert` runs it in the threadpool.
+- `main.py` maps the custom exceptions in `errors/` to status codes: `UnsupportedMediaError` (raised from the request models' pydantic validators) and `MidiReadError` (raised by `services/audio.py` for a bad `/convert` upload, and by `/download` when the run produced no MIDI) give 400, `AuthenticationError` gives 401, `TaskNotFoundError` gives 404, and anything else gives 500 with the generic message "Something has gone wrong in the server". `SheetReadError`, which `/generate` raises when `read_pages` fails, has no handler, so it gets that generic 500 and its own message never reaches the client.
 - Logging is configured when `controllers/midi.py` is imported (`config/log.py`): `src.agent` at INFO, `src.api` at DEBUG.
+
+#### Authentication
+
+A single password, with no user names. The web UI and `/auth` are public; `/midi` is not.
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /auth/login` | Takes JSON `{"password": …}` and checks it against `AGENT_PASSWORD_HASH`. On a match it sets the session cookie and returns 204; otherwise it returns 401 "Wrong password". |
+| `POST /auth/logout` | Ends the session and clears the cookie. It returns 204 whether or not there was a session. |
+| `GET /auth/session` | Returns `{"authenticated": bool}`. It needs no session. |
+
+- The `/midi` router has a `require_session` dependency. Without a valid session, it returns 401 "Not signed in" before the handler runs, so no task is touched: a `/download` that gets a 401 can simply be retried after signing in.
+- `services/auth.py` reads and checks the hash when it is imported, so a missing or malformed hash stops the server from starting, with a message that says how to make one.
+- bcrypt 5 raises on passwords longer than 72 bytes, where other implementations truncate them. `check_password` truncates them itself, which avoids a 500 and still matches hashes made elsewhere. A check takes about 0.25 s at the default cost, so `/login` runs it in the threadpool.
+- `services.auth.Sessions` keeps random tokens with their expiry (7 days after sign-in) in an in-memory dict. Like tasks, they are lost on restart, which includes every reload under `main.py`'s `reload=True`. After one, the UI asks for the password again.
+- The `midi_maker_session` cookie is `HttpOnly` and `SameSite=Strict`. It is `Secure` only when the request came over https, because the server is usually reached over plain http, where a browser drops a `Secure` cookie.
+- A session is only checked when a request starts. A `/progress` stream that is already open keeps going after its session ends.
+- Failed sign-ins are logged with the client address. There is no rate limiting: bcrypt's cost is the only thing slowing down guessing.
+
+### Web UI (`src/ui/`)
+
+Plain HTML, CSS and JavaScript ES modules, with no build step. `main.py` mounts the directory as `StaticFiles` at `/`, after the routers, because a mount at `/` catches every path. The UI and the API share an origin, so the API needs no CORS.
+
+- `api.js` is a thin client for the `/midi` and `/auth` endpoints. `terminal.js` turns a read-only `<textarea>` into a small terminal: `\n` ends a line, and the text written after `\r` replaces the current line. `app.js` holds the state and wires up the page.
+- Flow: `POST /generate`, then an `EventSource` on `/progress`, then `/download`, then playback. `/download` is called after failed runs too, because it is what removes the task on the server. The MIDI is kept in memory as a `File`. `/convert` runs at most once per format for each MIDI: the pending promise is cached and dropped on failure.
+- Sign-in: on load, `app.js` asks `GET /auth/session` and opens the sign-in `<dialog>` (with `showModal`) if there is no session. The "Sign out" button in the header is shown only while signed in.
+  - Every `/midi` fetch goes through `authorized()` in `api.js`. On a 401 it calls the handler set with `api.onUnauthorized`, which is `signIn` in `app.js`. That opens the dialog and resolves after sign-in, and then the request is sent again. Requests that get a 401 at the same time share one dialog. Requests that don't need a session, including `/auth/login` itself, use plain `request()`.
+  - EventSource can't see status codes. When the `/progress` stream fails for good (`readyState` `CLOSED`, which is what a 401 gives), `followProgress` asks `/auth/session`. If the session is gone, it waits for sign-in and opens a new stream. Otherwise it fails as before.
+  - The dialog can't be dismissed. Its `cancel` event is prevented, but Chrome closes the dialog on a second Escape without firing `cancel`, so the `close` listener reopens it while a sign-in is pending.
+  - After signing in, the UI checks `/auth/session` again. A browser that refuses cookies then gets an error, instead of a dialog that keeps coming back.
+- The stream is closed as soon as `end` arrives. Otherwise the server's `retry: 5000` makes the browser reconnect, and it gets `end` again.
+- `error` is also the name of EventSource's own connection-failure event. A server-sent `error` arrives as a `MessageEvent` with `data`, and a connection failure as a plain `Event`. `api.followProgress` tells them apart that way.
+- Progress: `transcribe_line` events overwrite one log line through `\r`. The bar moves through fixed stages (`STAGE` in `app.js`), and the transcription span is filled from the `<done>/<total>` in the message. The message is parsed rather than the events counted, so an event missed during a reconnect doesn't skew the bar. If the server's message wording changes, update the parsing in `onProgressEvent`.
+- Playback uses `html-midi-player` 1.6.0 (`<midi-player>` and a piano-roll `<midi-visualizer>`), on Magenta.js `core` 1.23.1 and Tone.js 14.7.58. All three load from jsDelivr, and the SGM+ SoundFont loads from storage.googleapis.com. If the scripts fail to load, the page disables playback, and generating and downloading still work.
+  - `services/audio.py` copies this player's sound for `/convert`. If you change the player's `sound-font`, or the Magenta or Tone versions, check `audio.py` against them.
+  - The visualizer is bound with `player.addVisualizer()` in JS, not with the player's `visualizer="#id"` attribute. The bundle defines `<midi-player>` before `<midi-visualizer>`, so with a deferred script the attribute's selector is resolved while the visualizer is still a plain element, and the binding is silently dropped.
+  - A bound visualizer only receives the notes when playback starts. `app.js` therefore parses the blob once with `core.blobToNoteSequence` and sets `noteSequence` on both elements.
+  - Note colours come from the `--note-rgb` and `--note-active-rgb` CSS tokens through the visualizer's `config`, which is set again when the colour scheme changes.
+  - The player moves the visualizer only through note events during playback, and Magenta's piano roll only ever scrolls forward. `seekVisualizer` in `app.js` keeps the roll in step on two events:
+    - the seek bar's `input` event, which is composed, so it reaches the `<midi-player>` host;
+    - the player's `start` event, because pressing play after the end restarts from 0.
+    It maps time to x as `time × PIXELS_PER_SECOND`, which is the config's `pixelsPerTimeStep`.
+  - A new MIDI starts the roll's `scrollLeft` at 0. Otherwise the roll keeps the last piece's position, because the visualizer redraws inside the same scrolling box.
+- The upload check is against the declared content type, so a file whose browser-assigned type isn't one the API accepts is re-wrapped with the type its extension implies.
+- There are no UI tests. To exercise the page without model calls, run the real app with `services.Agent`'s compiled graph swapped for a fake: replace `_AGENT._Agent__agent` in `sys.modules["controllers.midi"]`, because `controllers/__init__.py` re-exports the router under the name `midi`. Then drive it with Playwright against the system `/usr/bin/chromium`.
+  - Set `AGENT_PASSWORD_HASH` in the environment to the hash of a test password. The environment takes precedence over `.env`. To simulate a lost session, clear `_SESSIONS._Sessions__expiry` in `sys.modules["controllers.auth"]`.
+  - Playwright isn't in `.venv`, and the system Python can't make venvs because `ensurepip` is missing. `.venv/bin/pip install --target <scratch dir> playwright` and then `PYTHONPATH=<scratch dir>` works.
 
 ### Core design rule: the model reads, code computes
 
