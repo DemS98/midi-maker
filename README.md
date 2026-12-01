@@ -60,6 +60,8 @@ You need Python 3.11 or newer, a Unix shell, and an OpenAI API key. To convert M
 cp .env.example .env          # then put your OPENAI_API_KEY in .env
 ```
 
+The server also needs a password hash in `.env`; see [Password](#password).
+
 ### Command line
 
 ```sh
@@ -83,17 +85,36 @@ cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py
 
 It listens on port 8000 on all of the machine's IPv4 addresses, and reloads when the code changes. On the same machine, use `http://127.0.0.1:8000`. Other devices on your network can reach it at `http://<the machine's IP address>:8000`.
 
-- **No access control:** the server has no login. Anyone who can reach port 8000 can start runs, and every run uses your OpenAI key. On a network you don't trust, block the port with a firewall. Or change `host="0.0.0.0"` to `host="127.0.0.1"` at the bottom of `src/api/main.py`, so that only this machine can connect.
+#### Password
+
+The web page and the `/midi` endpoints need a password, because every run uses your OpenAI key. The server keeps only a bcrypt hash of the password, in `AGENT_PASSWORD_HASH`, and won't start without it. To make the hash:
+
+```sh
+.venv/bin/python -c "import bcrypt, getpass; print(bcrypt.hashpw(getpass.getpass().encode(), bcrypt.gensalt()).decode())"
+```
+
+The command asks for the password without showing it, then prints a hash that starts with `$2b$`. Put it in `.env` as it is, without quotes:
+
+```sh
+AGENT_PASSWORD_HASH=$2b$12$...
+```
+
+If you set the variable in your shell instead, put the hash in single quotes. Otherwise the shell replaces the parts that start with `$`.
+
+- **Sessions:** signing in lasts 7 days in that browser, or until you sign out. Sessions are kept in memory, so restarting the server signs everyone out. That includes the automatic restart after a code change.
+- **Network:** the server uses plain http, so the password and the session cookie cross the network unencrypted. There is also no limit on how many passwords someone can try, so use a strong one. On a network you don't trust, block port 8000 with a firewall as well. Or change `host="0.0.0.0"` to `host="127.0.0.1"` at the bottom of `src/api/main.py`, so that only this machine can connect.
 
 #### Web page
 
 Open `http://127.0.0.1:8000/` in a browser, or `http://<the machine's IP address>:8000/` from another device.
 
-1. **Add your sheets:** drop PNG, JPEG, WebP or PDF files on the page, or browse for them. Use the arrows to put them in playing order.
-2. **Generate:** while the pipeline runs, the page shows a log of its events and a progress bar. The bar moves on as each line is transcribed, and the line count in the log updates in place.
-3. **Listen:** when the run finishes, the MIDI file plays in the page with real instrument sounds. A piano roll shows the notes and follows playback, including when you seek.
-4. **Download:** save the result as MIDI, MP3, OGG or WAV. The audio files are made by the server, and sound the same as the playback in the page.
+1. **Sign in:** the page asks for the password first.
+2. **Add your sheets:** drop PNG, JPEG, WebP or PDF files on the page, or browse for them. Use the arrows to put them in playing order.
+3. **Generate:** while the pipeline runs, the page shows a log of its events and a progress bar. The bar moves on as each line is transcribed, and the line count in the log updates in place.
+4. **Listen:** when the run finishes, the MIDI file plays in the page with real instrument sounds. A piano roll shows the notes and follows playback, including when you seek.
+5. **Download:** save the result as MIDI, MP3, OGG or WAV. The audio files are made by the server, and sound the same as the playback in the page.
 
+- **Signing out:** use the **Sign out** button at the top right. If your session ends while you're using the page, for example because you signed out in another tab, the page asks for the password again. Once you sign in, it carries on with what it was doing, including a run in progress.
 - **Keep the page open while it runs:** after a reload or after closing the tab, the page can't pick the run up again, so it asks before you leave.
 - **Playback needs internet access:** the player's scripts load from [jsDelivr](https://www.jsdelivr.com/) and its instrument sounds from Google's storage. Without them, the page can still generate and download files, but it can't play them.
 
@@ -101,8 +122,13 @@ Open `http://127.0.0.1:8000/` in a browser, or `http://<the machine's IP address
 
 Interactive docs are at `http://127.0.0.1:8000/docs`.
 
+Sign in with `/auth/login` first. It returns a session cookie, which every `/midi` request must send. Without a valid one, the `/midi` endpoints return 401.
+
 | Endpoint | Send | Get back |
 | --- | --- | --- |
+| `POST /auth/login` | JSON `{"password": "..."}` | 204 and the session cookie, or 401 for a wrong password |
+| `POST /auth/logout` | | 204. The session ends and the cookie is cleared |
+| `GET /auth/session` | | `{"authenticated": true}` or `{"authenticated": false}` |
 | `POST /midi/generate` | Form field `sheets`, once per file: PNG, JPEG, WebP or PDF, in playing order | `{"task": "<id>", "message": "Started agent"}` |
 | `GET /midi/progress/<id>` | | Server-sent events as the run goes: `read_layout`, `split_pages`, one `transcribe_line` per line, `render_midi`, then `end`. If the run fails, `error` replaces the events that were still to come, and `end` follows it. Each event's data is a JSON-encoded string |
 | `GET /midi/download/<id>` | | The MIDI file, once the run has finished |
@@ -111,11 +137,14 @@ Interactive docs are at `http://127.0.0.1:8000/docs`.
 For example, with curl:
 
 ```sh
-curl -F sheets=@page1.png -F sheets=@page2.png http://127.0.0.1:8000/midi/generate
-curl -N http://127.0.0.1:8000/midi/progress/<id>        # wait for the "end" event
-curl -o piece.mid http://127.0.0.1:8000/midi/download/<id>
-curl -F "midi=@piece.mid;type=audio/midi" -F format=mp3 -o piece.mp3 http://127.0.0.1:8000/midi/convert
+curl -c cookies.txt -H 'Content-Type: application/json' -d '{"password": "<password>"}' http://127.0.0.1:8000/auth/login
+curl -b cookies.txt -F sheets=@page1.png -F sheets=@page2.png http://127.0.0.1:8000/midi/generate
+curl -b cookies.txt -N http://127.0.0.1:8000/midi/progress/<id>        # wait for the "end" event
+curl -b cookies.txt -o piece.mid http://127.0.0.1:8000/midi/download/<id>
+curl -b cookies.txt -F "midi=@piece.mid;type=audio/midi" -F format=mp3 -o piece.mp3 http://127.0.0.1:8000/midi/convert
 ```
+
+`-c` saves the session cookie to `cookies.txt`, and `-b` sends it.
 
 - **The run starts right away:** `/midi/generate` starts the pipeline as soon as it has loaded the pages, whether or not you follow its progress. You can connect to `/midi/progress` at any time: events from before you connected are sent first. Calling only `/midi/download` also works: it waits for the whole run.
 - **Open one progress stream per task:** each event goes to only one `/midi/progress` connection. Two connections open at once split the events between them, although both still get `end`.
@@ -125,7 +154,7 @@ curl -F "midi=@piece.mid;type=audio/midi" -F format=mp3 -o piece.mp3 http://127.
   - **First use:** each recording is downloaded from Google's storage the first time a conversion uses it, so the first conversions need internet access.
   - **Cache:** recordings are cached in `~/.cache/midi-maker/sgm_plus`, or `$XDG_CACHE_HOME/midi-maker/sgm_plus` if that variable is set. Set `MIDI_API_SOUNDFONT_CACHE` to use another directory.
   - **Output:** stereo, at the same volume as the page's playback. It is turned down only where the page's playback would distort.
-- **Errors:** errors come back as JSON with a `message` field: 400 for an unsupported file type, an unreadable MIDI file, or a run that produced no MIDI file, 404 for an unknown task, and 500 for anything else, including a sheet file that can't be opened. For an unknown or already downloaded task, `/midi/progress` sends a single `not_found` event instead.
+- **Errors:** errors come back as JSON with a `message` field: 400 for an unsupported file type, an unreadable MIDI file, or a run that produced no MIDI file, 401 for a missing or expired session or a wrong password, 404 for an unknown task, and 500 for anything else, including a sheet file that can't be opened. For an unknown or already downloaded task, `/midi/progress` sends a single `not_found` event instead.
 - **When a run fails:** if the pipeline fails partway through (for example, on an OpenAI error), `/midi/progress` sends an `error` event with the message "MIDI agent error", then `end`. `/midi/download` returns a 400 with the message "MIDI file was not generated". The actual error is in the server log. `/midi/download` returns the same 400 when the first page isn't sheet music, which `/midi/progress` reports in its `read_layout` event.
 
 ### Configuration
@@ -134,6 +163,7 @@ Set these environment variables in `.env` or in your shell. The `MIDI_AGENT_` se
 
 | Variable | Default | What it does |
 | --- | --- | --- |
+| `AGENT_PASSWORD_HASH` | none (required) | Server only: bcrypt hash of the password for the web page and the API (see [Password](#password)) |
 | `MIDI_AGENT_MODEL` | `gpt-6.1-terra` | Model that transcribes the lines |
 | `MIDI_AGENT_MODEL_CHEAP` | `gpt-5-nano` | Model that reads the page layout |
 | `MIDI_AGENT_REASONING_EFFORT` | `high` | More effort means fewer misread notes, but slower and more expensive runs |
@@ -155,13 +185,14 @@ Set these environment variables in `.env` or in your shell. The `MIDI_AGENT_` se
 generate-midi.sh     Command-line entry point: sets up .venv and runs the pipeline
 src/api/
   main.py            Server entry point: error responses, and serves the web page
-  controllers/       The /midi endpoints
-  services/          Runs the pipeline for each task; renders MIDI to audio with the SoundFont
+  controllers/       The /midi and /auth endpoints
+  services/          Runs the pipeline for each task; renders MIDI to audio with the SoundFont;
+                     checks the password and keeps sign-in sessions
 src/ui/              Web page: plain HTML, CSS and JavaScript, no build step
   index.html         Page structure
   style.css          Styles, in light and dark themes
-  app.js             Sheets, progress, playback and downloads
-  api.js             Client for the /midi endpoints
+  app.js             Sign-in, sheets, progress, playback and downloads
+  api.js             Client for the /midi and /auth endpoints
   terminal.js        Progress log whose last line can update in place
 src/agent/
   graph.py           The pipeline steps and how they connect

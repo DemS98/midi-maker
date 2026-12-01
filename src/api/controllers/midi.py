@@ -9,14 +9,16 @@ from config import log
 from models import Generate, GenerateResponse, Convert
 from errors import SheetReadError, MidiReadError
 from services import MEDIA_TYPES, render_audio, Agent
-from fastapi import APIRouter, Form
+from fastapi import APIRouter, Depends, Form
 from fastapi.concurrency import run_in_threadpool
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.responses import FileResponse
 
 from src.agent import read_pages
 
-midi = APIRouter(prefix="/midi")
+from .auth import require_session
+
+midi = APIRouter(prefix="/midi", dependencies=[Depends(require_session)])
 
 # Setup logging
 log.setup_logging()

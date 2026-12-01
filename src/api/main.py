@@ -4,11 +4,12 @@ from fastapi import FastAPI, APIRouter, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from controllers import midi
-from errors import UnsupportedMediaError, MidiReadError, TaskNotFoundError
+from controllers import auth, midi
+from errors import UnsupportedMediaError, MidiReadError, TaskNotFoundError, AuthenticationError
 
 app = FastAPI()
 
+app.include_router(auth)
 app.include_router(midi)
 
 # The web UI (src/ui), served from the same origin as the API so it needs no CORS. A mount at "/"
@@ -22,6 +23,10 @@ async def unsupport_media_error_handler(request: Request, exc: UnsupportedMediaE
 @app.exception_handler(MidiReadError)
 async def midi_read_error_handler(request: Request, exc: MidiReadError):
     return JSONResponse(status_code=400, content={"message": exc.message})
+
+@app.exception_handler(AuthenticationError)
+async def authentication_error_handler(request: Request, exc: AuthenticationError):
+    return JSONResponse(status_code=401, content={"message": exc.message})
 
 @app.exception_handler(TaskNotFoundError)
 async def task_not_found_error_handler(request: Request, exc: MidiReadError):

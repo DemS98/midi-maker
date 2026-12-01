@@ -48,6 +48,12 @@ const ui = {
   playerError: $('player-error'),
   downloadBtn: $('download-btn'),
   downloadError: $('download-error'),
+  signOutBtn: $('sign-out-btn'),
+  loginDialog: $('login-dialog'),
+  loginForm: $('login-form'),
+  password: $('password'),
+  loginError: $('login-error'),
+  loginBtn: $('login-btn'),
 };
 
 const terminal = new Terminal(ui.log);
@@ -476,7 +482,78 @@ async function download() {
   }
 }
 
+// ---------- Sign-in ----------
+
+/** While the sign-in dialog is open: a promise that resolves once the user has signed in, and its resolver. */
+let pendingSignIn = null;
+let finishSignIn = null;
+
+/**
+ * Opens the sign-in dialog, unless it's already open. Resolves once the user has signed in, so that
+ * a request that found no session (see `api.onUnauthorized`) can go ahead.
+ */
+function signIn() {
+  if (!pendingSignIn) {
+    pendingSignIn = new Promise((resolve) => { finishSignIn = resolve; });
+    ui.signOutBtn.hidden = true;
+    ui.password.value = '';
+    showNotice(ui.loginError, '');
+    ui.loginDialog.showModal();
+  }
+  return pendingSignIn;
+}
+
+async function submitPassword(event) {
+  event.preventDefault();
+  if (ui.loginBtn.disabled) return;
+  showNotice(ui.loginError, '');
+  setBusy(ui.loginBtn, 'Signing in…');
+
+  try {
+    await api.login(ui.password.value);
+    // A browser that refuses cookies drops the session, and the next request would ask again.
+    if (!(await api.isSignedIn())) {
+      throw new Error("The browser didn't keep the session cookie. Allow cookies for this site and sign in again.");
+    }
+  } catch (error) {
+    showNotice(ui.loginError, error.message);
+    ui.password.focus();
+    ui.password.select();
+    return;
+  } finally {
+    setBusy(ui.loginBtn, null);
+    ui.loginBtn.textContent = 'Sign in';
+  }
+
+  const resolve = finishSignIn;
+  pendingSignIn = finishSignIn = null; // before close(), so the `close` listener doesn't reopen the dialog
+  ui.loginDialog.close();
+  ui.signOutBtn.hidden = false;
+  resolve();
+}
+
+async function signOut() {
+  let failure = '';
+  try {
+    await api.logout();
+  } catch (error) {
+    failure = `Couldn't end the session on the server: ${error.message}`;
+  }
+  signIn();
+  showNotice(ui.loginError, failure);
+}
+
 // ---------- Wiring ----------
+
+api.onUnauthorized(signIn);
+ui.loginForm.addEventListener('submit', submitPassword);
+// The dialog can't be dismissed while signed out. Escape fires `cancel`, which is prevented, but
+// Chrome closes the dialog on a second Escape without firing it, so reopen the dialog then.
+ui.loginDialog.addEventListener('cancel', (event) => event.preventDefault());
+ui.loginDialog.addEventListener('close', () => {
+  if (pendingSignIn && !ui.loginDialog.open) ui.loginDialog.showModal();
+});
+ui.signOutBtn.addEventListener('click', signOut);
 
 const hasFiles = (event) => event.dataTransfer?.types.includes('Files');
 let dragDepth = 0;
@@ -547,3 +624,12 @@ if (playerAvailable) {
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themeVisualizer);
 }
 renderSheets();
+
+// Ask for the password up front, not only at the first request.
+api.isSignedIn().then(
+  (signedIn) => {
+    if (signedIn) ui.signOutBtn.hidden = false;
+    else signIn();
+  },
+  () => {}, // the server is unreachable, and the first request will say so
+);

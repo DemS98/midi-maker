@@ -21,6 +21,7 @@
         <h1>MIDI Maker</h1>
         <p class="tagline">Turn photos, scans and PDFs of printed sheet music into a MIDI file.</p>
       </div>
+      <button type="button" class="btn ghost small" id="sign-out-btn" hidden>Sign out</button>
     </header>
 
     <main>
@@ -90,5 +91,22 @@
       (Magenta.js), with the SGM+ SoundFont.
     </footer>
   </div>
+
+  <!-- Opened while this browser has no session: on load, and when a /midi request gets a 401. -->
+  <dialog class="login" id="login-dialog" aria-labelledby="login-title" aria-describedby="login-hint">
+    <form class="login-form" id="login-form">
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26"><path d="M9 3v11.3A3.5 3.5 0 1 0 11 17.5V8h6V3z" fill="currentColor"/></svg>
+      </span>
+      <h2 id="login-title">Sign in to MIDI Maker</h2>
+      <p class="login-hint" id="login-hint">Enter the password to use the transcriber.</p>
+      <label class="field">
+        <span>Password</span>
+        <input type="password" id="password" name="password" autocomplete="current-password" required autofocus>
+      </label>
+      <p class="notice error" id="login-error" role="alert" hidden></p>
+      <button type="submit" class="btn primary" id="login-btn">Sign in</button>
+    </form>
+  </dialog>
 </body>
 </html>
