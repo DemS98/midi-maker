@@ -1,11 +1,16 @@
 from pathlib import Path
 
-from fastapi import FastAPI, APIRouter, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from controllers import auth, midi
-from errors import UnsupportedMediaError, MidiReadError, TaskNotFoundError, AuthenticationError
+from .controllers import auth, midi
+from .errors import (
+    AuthenticationError,
+    MidiReadError,
+    TaskNotFoundError,
+    UnsupportedMediaError,
+)
 
 app = FastAPI()
 
@@ -35,7 +40,3 @@ async def task_not_found_error_handler(request: Request, exc: MidiReadError):
 @app.exception_handler(Exception)
 async def server_error_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"message": "Something has gone wrong in the server"})
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

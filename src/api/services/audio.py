@@ -33,7 +33,7 @@ from typing import BinaryIO, Literal
 import midi
 import numpy as np
 
-from errors import MidiReadError
+from ..errors import MidiReadError
 
 AudioFormat = Literal["mp3", "ogg", "wav"]
 

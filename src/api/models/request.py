@@ -1,9 +1,9 @@
 from typing import Literal
 
-from pydantic import BaseModel, field_validator
 from fastapi import UploadFile
+from pydantic import BaseModel, field_validator
 
-from errors import UnsupportedMediaError
+from ..errors import UnsupportedMediaError
 
 _ALLOWED_GENERATE_MIME_TYPES: frozenset[str] = frozenset(["image/png", "image/jpeg", "image/webp", "application/pdf"])
 _ALLOWED_CONVERT_MIME_TYPES: frozenset[str] = frozenset(["audio/midi"])

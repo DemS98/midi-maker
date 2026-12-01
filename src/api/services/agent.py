@@ -1,15 +1,15 @@
 import asyncio
-
-from tempfile import NamedTemporaryFile
 import time
+from tempfile import NamedTemporaryFile
 from typing import Any
 from uuid import uuid4
 
-from src.agent import get_graph, elapsed, Page
+from src.agent import Page, elapsed, get_graph
 
-from config import log
-from models import Task, Event
-from errors import TaskNotFoundError
+from ..config import log
+from ..errors import TaskNotFoundError
+from ..models import Event, Task
+
 
 class Agent:
     def __init__(self) -> None:
