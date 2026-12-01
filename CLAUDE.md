@@ -18,7 +18,7 @@ Run the CLI from the repo root. The code imports `src.agent...`, and output path
 ./generate-midi.sh score.pdf           # every page of a PDF; images and PDFs can be mixed
 ```
 
-- It needs Python 3.11 or newer, because `models/state.py` uses `typing.NotRequired`. The existing `.venv` is 3.13.
+- It needs Python 3.12 or newer, because the pinned `numpy==2.5.4` requires it. The code itself only needs 3.11, for `typing.NotRequired` in `models/state.py`. The existing `.venv` is 3.13.
 - The script installs requirements only when it creates `.venv`. After `requirements.txt` changes, run `.venv/bin/pip install -r requirements.txt`. A `.venv` made before the API was added lacks `fastapi`, `uvicorn` and `python-multipart`.
 - A run writes `output.mid` and redraws `graph.png` (a Mermaid render of the graph, gitignored) in the current directory. A full run takes several minutes at `high` reasoning effort.
 - The graph doesn't choose the output file. The caller passes it in as `AgentState.output`: the script passes `output.mid`, and the API passes a temp file.

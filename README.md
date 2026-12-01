@@ -54,7 +54,7 @@ The model only reports what is printed on the page. Everything that takes music 
 
 ## Setup and usage
 
-You need Python 3.11 or newer, a Unix shell, and an OpenAI API key. To convert MIDI to audio (mp3, ogg or wav) through the web page or the API, you also need [ffmpeg](https://ffmpeg.org/).
+You need Python 3.12 or newer, a Unix shell, and an OpenAI API key. To convert MIDI to audio (mp3, ogg or wav) through the web page or the API, you also need [ffmpeg](https://ffmpeg.org/).
 
 ```sh
 cp .env.example .env          # then put your OPENAI_API_KEY in .env
