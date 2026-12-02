@@ -33,7 +33,7 @@ from typing import BinaryIO, Literal
 import midi
 import numpy as np
 
-from errors import MidiReadError
+from ..errors import MidiReadError
 
 AudioFormat = Literal["mp3", "ogg", "wav"]
 
@@ -196,25 +196,30 @@ def _mix(notes: list[_Note], ffmpeg: str) -> np.ndarray:
 
     fade = round(_FADE_SECONDS * SAMPLE_RATE)
     fade_out = np.linspace(1, 0, fade, endpoint=False, dtype=np.float32)[:, None]
-    parts: list[tuple[int, np.ndarray]] = []  # (first frame, frames to add)
+    # The frames are views of the recordings, and the fade is applied as they are added to the mix,
+    # so the parts take no memory of their own: a copy per note would grow with the summed length of
+    # all the notes, which is several times the length of the piece.
+    parts: list[tuple[int, np.ndarray, int]] = []  # (first frame, frames to add, frames at their end to fade out)
     for note, instrument, recording in playing:
         samples = recordings[recording]
         first = round(note.start * SAMPLE_RATE)
         if instrument.percussive or note.end - note.start >= instrument.duration:
-            parts.append((first, samples))
+            parts.append((first, samples, 0))
             continue
         # Full level until FADE after the note-off, then a linear fade over FADE...
         held = round((note.end - note.start + _FADE_SECONDS) * SAMPLE_RATE)
-        body = samples[:held + fade].copy()
-        tail = body[held:]  # a view: shorter than FADE, or empty, if the recording ends first
-        tail *= fade_out[:len(tail)]
-        parts.append((first, body))
+        body = samples[:held + fade]
+        # The fade is shorter than FADE, or empty, if the recording ends first.
+        parts.append((first, body, max(len(body) - held, 0)))
         # ...while the recording's release part starts at the note-off.
-        parts.append((round(note.end * SAMPLE_RATE), samples[round(instrument.duration * SAMPLE_RATE):]))
+        parts.append((round(note.end * SAMPLE_RATE), samples[round(instrument.duration * SAMPLE_RATE):], 0))
 
-    mix = np.zeros((max((first + len(part) for first, part in parts), default=0), CHANNELS), dtype=np.float32)
-    for first, part in parts:
-        mix[first:first + len(part)] += part
+    mix = np.zeros((max((first + len(part) for first, part, _ in parts), default=0), CHANNELS), dtype=np.float32)
+    for first, part, faded in parts:
+        full = len(part) - faded
+        mix[first:first + full] += part[:full]
+        if faded:
+            mix[first + full:first + len(part)] += part[full:] * fade_out[:faded]
     return mix
 
 

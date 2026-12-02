@@ -3,10 +3,10 @@ from typing import Annotated
 from fastapi import APIRouter, Cookie, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
-from config import log
-from errors import AuthenticationError
-from models import Login, SessionResponse
-from services import Sessions, check_password
+from ..config import log
+from ..errors import AuthenticationError
+from ..models import Login, SessionResponse
+from ..services import Sessions, check_password
 
 auth = APIRouter(prefix="/auth")
 

@@ -2,6 +2,7 @@ import asyncio
 
 from pydantic import BaseModel
 
+
 class Task(BaseModel):
     agent_run: asyncio.Task
     events: asyncio.Queue

@@ -54,7 +54,7 @@ The model only reports what is printed on the page. Everything that takes music 
 
 ## Setup and usage
 
-You need Python 3.11 or newer, a Unix shell, and an OpenAI API key. To convert MIDI to audio (mp3, ogg or wav) through the web page or the API, you also need [ffmpeg](https://ffmpeg.org/).
+You need Python 3.12 or newer, a Unix shell, and an OpenAI API key. To convert MIDI to audio (mp3, ogg or wav) through the web page or the API, you also need [ffmpeg](https://ffmpeg.org/).
 
 ```sh
 cp .env.example .env          # then put your OPENAI_API_KEY in .env
@@ -77,13 +77,20 @@ The server also needs a password hash in `.env`; see [Password](#password).
 
 ### Server: web page and HTTP API
 
-The server in `src/api/` is a [FastAPI](https://fastapi.tiangolo.com/) app. It runs the same pipeline, and serves both the web page and the HTTP API. Create `.venv` first, either by running `./generate-midi.sh` once or with `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`. Then start the server:
+The server in `src/api/` is a [FastAPI](https://fastapi.tiangolo.com/) app. It runs the same pipeline, and serves both the web page and the HTTP API. Create `.venv` first, either by running `./generate-midi.sh` once or with `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`. Then start the server from the project's root folder:
 
 ```sh
-cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py
+.venv/bin/fastapi dev
 ```
 
-It listens on port 8000 on all of the machine's IPv4 addresses, and reloads when the code changes. On the same machine, use `http://127.0.0.1:8000`. Other devices on your network can reach it at `http://<the machine's IP address>:8000`.
+If you've activated the virtual environment (`. .venv/bin/activate`), `fastapi dev` is enough. The `fastapi` command finds the app through `pyproject.toml`, so it has to be started from the folder that contains that file. If `.venv/bin/fastapi` is missing, your `.venv` is older than the switch to the `fastapi` command. Run `.venv/bin/pip install -r requirements.txt` to add it.
+
+By default the server listens on port 8000 of this machine only, at `http://127.0.0.1:8000`. It restarts when a Python file in the project changes. To let other devices on your network use it, first read the **Network** note under [Password](#password). Then do one of these:
+
+- **Restart on changes:** run `.venv/bin/fastapi dev --host 0.0.0.0`.
+- **No restarts:** run `.venv/bin/fastapi run`, which listens on all addresses by default.
+
+The other devices can then reach the server at `http://<the machine's IP address>:8000`.
 
 #### Password
 
@@ -102,11 +109,11 @@ AGENT_PASSWORD_HASH=$2b$12$...
 If you set the variable in your shell instead, put the hash in single quotes. Otherwise the shell replaces the parts that start with `$`.
 
 - **Sessions:** signing in lasts 7 days in that browser, or until you sign out. Sessions are kept in memory, so restarting the server signs everyone out. That includes the automatic restart after a code change.
-- **Network:** the server uses plain http, so the password and the session cookie cross the network unencrypted. There is also no limit on how many passwords someone can try, so use a strong one. On a network you don't trust, block port 8000 with a firewall as well. Or change `host="0.0.0.0"` to `host="127.0.0.1"` at the bottom of `src/api/main.py`, so that only this machine can connect.
+- **Network:** `fastapi dev` only accepts connections from this machine. If you open the server to your network with `--host 0.0.0.0` or `fastapi run`, keep in mind that it uses plain http. The password and the session cookie then cross the network unencrypted. There is also no limit on how many passwords someone can try, so use a strong one. On a network you don't trust, keep the server on `127.0.0.1`, or block port 8000 with a firewall.
 
 #### Web page
 
-Open `http://127.0.0.1:8000/` in a browser, or `http://<the machine's IP address>:8000/` from another device.
+Open `http://127.0.0.1:8000/` in a browser. If you started the server for your network, use `http://<the machine's IP address>:8000/` from other devices.
 
 1. **Sign in:** the page asks for the password first.
 2. **Add your sheets:** drop PNG, JPEG, WebP or PDF files on the page, or browse for them. Use the arrows to put them in playing order.
@@ -183,8 +190,9 @@ Set these environment variables in `.env` or in your shell. The `MIDI_AGENT_` se
 
 ```
 generate-midi.sh     Command-line entry point: sets up .venv and runs the pipeline
+pyproject.toml       Tells the fastapi command where the server app is
 src/api/
-  main.py            Server entry point: error responses, and serves the web page
+  main.py            The server app: error responses, and serves the web page
   controllers/       The /midi and /auth endpoints
   services/          Runs the pipeline for each task; renders MIDI to audio with the SoundFont;
                      checks the password and keeps sign-in sessions

@@ -1,0 +1,7 @@
+.claude
+.vscode
+test
+.env*
+*.md
+generate-midi.sh
+LICENSE

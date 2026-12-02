@@ -18,8 +18,8 @@ Run the CLI from the repo root. The code imports `src.agent...`, and output path
 ./generate-midi.sh score.pdf           # every page of a PDF; images and PDFs can be mixed
 ```
 
-- It needs Python 3.11 or newer, because `models/state.py` uses `typing.NotRequired`. The existing `.venv` is 3.13.
-- The script installs requirements only when it creates `.venv`. After `requirements.txt` changes, run `.venv/bin/pip install -r requirements.txt`. A `.venv` made before the API was added lacks `fastapi`, `uvicorn` and `python-multipart`.
+- It needs Python 3.12 or newer, because the pinned `numpy==2.5.4` requires it. The code itself only needs 3.11, for `typing.NotRequired` in `models/state.py`. The existing `.venv` is 3.13, and `.python-version` pins 3.13 for FastAPI Cloud. Without the pin, FastAPI Cloud picks the newest Python (3.15 as of 2026-12), and several pinned packages, `pydantic-core` among them, have no wheels for it and get compiled from source.
+- The script installs requirements only when it creates `.venv`. After `requirements.txt` changes, run `.venv/bin/pip install -r requirements.txt`. `requirements.txt` is a pip freeze that includes everything `fastapi[standard]` pulls in. A `.venv` made before that lacks the `fastapi` command (`fastapi-cli`), and one made before the API was added also lacks `fastapi`, `uvicorn` and `python-multipart`.
 - A run writes `output.mid` and redraws `graph.png` (a Mermaid render of the graph, gitignored) in the current directory. A full run takes several minutes at `high` reasoning effort.
 - The graph doesn't choose the output file. The caller passes it in as `AgentState.output`: the script passes `output.mid`, and the API passes a temp file.
 - It needs `OPENAI_API_KEY` in `.env`; `.env.example` is the template. The API server also needs `AGENT_PASSWORD_HASH` (see [API server](#api-server)). The Claude settings block reads of `.env`, so leave that file alone.
@@ -46,7 +46,8 @@ Run the CLI from the repo root. The code imports `src.agent...`, and output path
 
 ### python-midi
 
-- `requirements.txt` installs `./python-midi` as a regular (non-editable) package. After editing `python-midi/src/midi/`, reinstall it with `.venv/bin/pip install ./python-midi`. Until then, the agent keeps using the old installed copy.
+- `requirements.txt` installs `./python-midi` as a regular (non-editable) package, and the CLI uses that copy. After editing `python-midi/src/midi/`, reinstall it with `.venv/bin/pip install ./python-midi`. Until then, the CLI keeps using the old installed copy.
+- The API server always imports the source: `src/api/__init__.py` puts `python-midi/src` first on `sys.path`. `pyproject.toml`, which is what FastAPI Cloud installs from, leaves python-midi out. Its builder installs the dependencies after copying only the config files, so building `./python-midi` there fails with `error in 'egg_base' option: 'src' does not exist`. That happens even when python-midi is a uv workspace member.
 - Ignore `python-midi/build/`. It holds stale build output.
 - Tests use pytest, which is not in `.venv`. Install it, then:
   - run all tests: `cd python-midi && ../.venv/bin/python -m pytest`
@@ -55,11 +56,15 @@ Run the CLI from the repo root. The code imports `src.agent...`, and output path
 ### API server
 
 ```sh
-cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py   # uvicorn on 0.0.0.0:8000 (all IPv4 interfaces), with reload
+.venv/bin/fastapi dev                   # from the repo root: uvicorn on 127.0.0.1:8000, with reload
+.venv/bin/fastapi dev --host 0.0.0.0    # the same, reachable from other machines on the network
+.venv/bin/fastapi run                   # 0.0.0.0:8000, no reload
 ```
 
-- The web UI is at http://127.0.0.1:8000/. Its files are served straight from `src/ui/`, so after editing them you only reload the page. The server doesn't need a restart.
-- `main.py` binds to `0.0.0.0`, so other machines on the network can reach the server. Every `/midi` endpoint needs a signed-in session (see [Authentication](#authentication)).
+- Run it from the repo root. The `fastapi` command reads `[tool.fastapi] entrypoint = "src.api.main:app"` from `pyproject.toml` in the current directory, and puts that directory on `sys.path`. That makes `src.api` and `src.agent` importable. `main.py` has no `__main__` block, so `python main.py` no longer starts anything.
+- Reload watches every `.py` file under the repo root, not only `src/api`. That includes `src/agent`, `python-midi` and `.venv` (a `pip install` too). Each reload drops all sessions and tasks.
+- The web UI is at http://127.0.0.1:8000/. Its files are served straight from `src/ui/`, so after editing them you only reload the page. They don't trigger a server reload.
+- `fastapi dev` binds to 127.0.0.1 only. With `--host 0.0.0.0`, or with `fastapi run`, other machines on the network can reach the server. Every `/midi` endpoint needs a signed-in session (see [Authentication](#authentication)).
   - A page opened from another machine is served over plain http from an origin other than localhost. That isn't a secure context, so APIs such as `crypto.randomUUID` and `navigator.clipboard` don't exist there. Don't rely on them in `src/ui/`.
 - The server won't start unless `AGENT_PASSWORD_HASH` (environment or `.env`) holds a bcrypt hash of the web UI password. To make one:
   ```sh
@@ -68,10 +73,10 @@ cd src/api && PYTHONPATH=../.. ../../.venv/bin/python main.py   # uvicorn on 0.0
   In `.env` the hash can go in unquoted, because python-dotenv leaves its `$`s alone. In a shell, single-quote it, or the shell expands them.
 - With curl, sign in first and keep the cookie: `curl -c jar -H 'Content-Type: application/json' -d '{"password": "…"}' http://127.0.0.1:8000/auth/login`, then pass `-b jar` to the `/midi` requests.
 
-- Python needs both directories on its path. The API's own modules import each other by bare name (`from models import ...`, `from services import ...`), which needs `src/api`, and it imports the agent as `src.agent`, which needs the repo root. Its `models` package has nothing to do with `src/agent/models`.
+- `src/api` is a regular package (`src` itself has no `__init__.py`, so it is a namespace package). The API's modules import each other relatively (`from ..services import ...`) and import the agent as `src.agent`, so only the repo root needs to be on the path. The API's `models` package has nothing to do with `src/agent/models`.
 - Converting to audio, in any format, calls the system `ffmpeg` binary, which decodes the SoundFont's mp3 recordings. It also needs internet access the first time each recording is used: recordings are downloaded from storage.googleapis.com and cached in `~/.cache/midi-maker/sgm_plus` (under `$XDG_CACHE_HOME` if that is set). `MIDI_API_SOUNDFONT_CACHE` (environment or `.env`) moves the cache. Point it at a scratch directory when testing.
 - Uploads are checked against the content type the client declares, not against the file. curl sends `.webp` and `.mid` as `application/octet-stream`, which gets a 400, so add `;type=image/webp` or `;type=audio/midi`.
-- In API modules, get loggers with `config.log.get_logger(name)`, not `logging.getLogger(__name__)`. The modules are imported by bare name, so `__name__` is something like `controllers.midi`. That logger isn't under `src.api`, so its INFO and DEBUG messages are dropped.
+- In API modules, get loggers with `config.log.get_logger("<short name>")`, for example `get_logger("midi")`. It names the logger `src.api.<short name>`, which puts it under `src.api`, the logger `setup_logging` sets to DEBUG. Don't pass `__name__`: it already starts with `src.api.`, so the prefix would be doubled.
 
 ## Architecture
 
@@ -148,7 +153,7 @@ A single password, with no user names. The web UI and `/auth` are public; `/midi
 - The `/midi` router has a `require_session` dependency. Without a valid session, it returns 401 "Not signed in" before the handler runs, so no task is touched: a `/download` that gets a 401 can simply be retried after signing in.
 - `services/auth.py` reads and checks the hash when it is imported, so a missing or malformed hash stops the server from starting, with a message that says how to make one.
 - bcrypt 5 raises on passwords longer than 72 bytes, where other implementations truncate them. `check_password` truncates them itself, which avoids a 500 and still matches hashes made elsewhere. A check takes about 0.25 s at the default cost, so `/login` runs it in the threadpool.
-- `services.auth.Sessions` keeps random tokens with their expiry (7 days after sign-in) in an in-memory dict. Like tasks, they are lost on restart, which includes every reload under `main.py`'s `reload=True`. After one, the UI asks for the password again.
+- `services.auth.Sessions` keeps random tokens with their expiry (7 days after sign-in) in an in-memory dict. Like tasks, they are lost on restart, which includes every reload under `fastapi dev`. After one, the UI asks for the password again.
 - The `midi_maker_session` cookie is `HttpOnly` and `SameSite=Strict`. It is `Secure` only when the request came over https, because the server is usually reached over plain http, where a browser drops a `Secure` cookie.
 - A session is only checked when a request starts. A `/progress` stream that is already open keeps going after its session ends.
 - Failed sign-ins are logged with the client address. There is no rate limiting: bcrypt's cost is the only thing slowing down guessing.
@@ -178,8 +183,8 @@ Plain HTML, CSS and JavaScript ES modules, with no build step. `main.py` mounts 
     It maps time to x as `time × PIXELS_PER_SECOND`, which is the config's `pixelsPerTimeStep`.
   - A new MIDI starts the roll's `scrollLeft` at 0. Otherwise the roll keeps the last piece's position, because the visualizer redraws inside the same scrolling box.
 - The upload check is against the declared content type, so a file whose browser-assigned type isn't one the API accepts is re-wrapped with the type its extension implies.
-- There are no UI tests. To exercise the page without model calls, run the real app with `services.Agent`'s compiled graph swapped for a fake: replace `_AGENT._Agent__agent` in `sys.modules["controllers.midi"]`, because `controllers/__init__.py` re-exports the router under the name `midi`. Then drive it with Playwright against the system `/usr/bin/chromium`.
-  - Set `AGENT_PASSWORD_HASH` in the environment to the hash of a test password. The environment takes precedence over `.env`. To simulate a lost session, clear `_SESSIONS._Sessions__expiry` in `sys.modules["controllers.auth"]`.
+- There are no UI tests. To exercise the page without model calls, run the real app with `services.Agent`'s compiled graph swapped for a fake: replace `_AGENT._Agent__agent` in `sys.modules["src.api.controllers.midi"]`, not through attribute access on the package, because `controllers/__init__.py` re-exports the router under the name `midi`. Then drive it with Playwright against the system `/usr/bin/chromium`.
+  - Set `AGENT_PASSWORD_HASH` in the environment to the hash of a test password. The environment takes precedence over `.env`. To simulate a lost session, clear `_SESSIONS._Sessions__expiry` in `sys.modules["src.api.controllers.auth"]`.
   - Playwright isn't in `.venv`, and the system Python can't make venvs because `ensurepip` is missing. `.venv/bin/pip install --target <scratch dir> playwright` and then `PYTHONPATH=<scratch dir>` works.
 
 ### Core design rule: the model reads, code computes
