@@ -4,6 +4,10 @@ Turns a photo, scan, or PDF of printed sheet music into a MIDI file. You can run
 
 midi-maker is a [LangGraph](https://github.com/langchain-ai/langgraph) pipeline built around OpenAI vision models. It is experimental. Expect wrong notes, especially on small or blurry images.
 
+## Demo
+
+https://github.com/user-attachments/assets/d0b5fde5-96b5-43ea-82cd-9cef50e6e060
+
 ## How it works
 
 ```mermaid
