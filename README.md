@@ -176,7 +176,7 @@ Set these environment variables in `.env` or in your shell. The `MIDI_AGENT_` se
 | --- | --- | --- |
 | `AGENT_PASSWORD_HASH` | none (required) | Server only: bcrypt hash of the password for the web page and the API (see [Password](#password)) |
 | `MIDI_AGENT_MODEL` | `gpt-6.1-terra` | Model that transcribes the lines |
-| `MIDI_AGENT_MODEL_CHEAP` | `gpt-5-nano` | Model that reads the page layout |
+| `MIDI_AGENT_MODEL_CHEAP` | `gpt-6-luna` | Model that reads the page layout |
 | `MIDI_AGENT_REASONING_EFFORT` | `high` | More effort means fewer misread notes, but slower and more expensive runs |
 | `MIDI_AGENT_MAX_RETRIES` | `2` | How many times a line that fails the checks is re-read |
 | `MIDI_AGENT_VERIFY` | `0` | Set to `1` to add a proofreading pass per line (one extra model call each) |
