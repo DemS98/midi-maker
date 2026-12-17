@@ -6,7 +6,7 @@ import dotenv
 
 dotenv.load_dotenv()
 
-COST_SAVING_MODEL = os.getenv("MIDI_AGENT_MODEL_CHEAP", "gpt-5-nano")
+COST_SAVING_MODEL = os.getenv("MIDI_AGENT_MODEL_CHEAP", "gpt-6-luna")
 BEST_MODEL = os.getenv("MIDI_AGENT_MODEL", "gpt-6.1-terra")
 # Reading notation is perception-heavy: more reasoning means fewer misread notes, at more latency and cost.
 REASONING_EFFORT = os.getenv("MIDI_AGENT_REASONING_EFFORT", "high")

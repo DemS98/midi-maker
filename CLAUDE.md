@@ -216,5 +216,5 @@ Don't ask the model for MIDI numbers or ticks. An earlier single-shot design did
 ### LLM and inputs
 
 - `llm.get_llm` always builds a `ChatOpenAI`, so `MIDI_AGENT_MODEL*` must name OpenAI models.
-- `llm.get_llm` is cached per model name. Don't pass `temperature`, because the GPT-5-family reasoning models reject anything other than the default.
+- `llm.get_llm` is cached per model name.
 - Accuracy has mostly been tested on low-resolution previews, about 536 px wide with about 4.5 px staff spacing. On those, reading pitches, not the bar structure, is what limits accuracy.
